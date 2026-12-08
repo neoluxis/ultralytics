@@ -78,6 +78,8 @@ from ultralytics.nn.modules import (
     YOLOESegment,
     YOLOESegment26,
     v10Detect,
+    
+    ShuffleV2_Block,
 )
 from ultralytics.utils import (
     DEFAULT_CFG_DICT,
@@ -2126,6 +2128,7 @@ def parse_model(d, ch, verbose=True):
             SCDown,
             C2fCIB,
             A2C2f,
+            ShuffleV2_Block,
         }
     )
     repeat_modules = frozenset(  # modules with 'repeat' arguments

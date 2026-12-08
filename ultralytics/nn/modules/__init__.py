@@ -58,6 +58,8 @@ from .block import (
     ResNetLayer,
     SCDown,
     TorchVision,
+    
+    ShuffleV2_Block,
 )
 from .conv import (
     CBAM,
@@ -190,4 +192,6 @@ __all__ = (
     "YOLOESegment",
     "YOLOESegment26",
     "v10Detect",
+    
+    "ShuffleV2_Block",
 )
