@@ -1,0 +1,4 @@
+numpy
+# Only needed for ONNX inference and the CLI
+onnxruntime
+opencv-python
