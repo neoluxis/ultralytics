@@ -28,6 +28,7 @@ from ultralytics.utils import (
     callbacks,
     checks,
 )
+from ultralytics.utils.downloads import GITHUB_ASSETS_NAMES
 from ultralytics.utils.torch_utils import unwrap_model
 
 # Predictor arguments applied at model or tracker setup, so changing one rebuilds the predictor and its trackers
@@ -128,8 +129,13 @@ class Model(torch.nn.Module):
 
         # Check if Triton Server model
         if self.is_triton_model(model):
+            from ultralytics.utils.triton import TritonRemoteModel
+
             self.model_name = self.model = model
-            self.overrides["task"] = task or "detect"  # set `task=detect` if not explicitly set
+            meta = TritonRemoteModel(model).metadata or {}
+            self.task = self.overrides["task"] = task or meta.get("task", "detect")
+            if imgsz := meta.get("imgsz"):  # default to export imgsz like file exports in _load
+                self.overrides["imgsz"] = max(ast.literal_eval(str(imgsz)))
             return
 
         # Load or create new YOLO model
@@ -472,8 +478,7 @@ class Model(torch.nn.Module):
             (Iterator[torch.Tensor] | list[torch.Tensor]): Image embeddings, streamed when `stream=True`.
 
         Raises:
-            TypeError: If the model is not an Ultralytics PyTorch model. Exported formats and third-party modules expose
-                no intermediate layers to embed.
+            TypeError: If the model is not an Ultralytics PyTorch model or `embed` is a nonzero integer.
 
         Examples:
             >>> model = YOLO("yolo26n.pt")
@@ -487,8 +492,7 @@ class Model(torch.nn.Module):
         model = unwrap_model(self.model)
         if not isinstance(model, BaseModel):  # e.g. a super-gradients YOLO-NAS module, which has no layer list
             raise TypeError(f"model='{type(model).__name__}' is not an Ultralytics model and cannot be embedded.")
-        if not kwargs.get("embed"):
-            kwargs["embed"] = [len(model.model) - 2]  # embed second-to-last layer if no indices passed
+        kwargs["embed"] = list(kwargs.get("embed") or (len(model.model) - 2,))
         return self.predict(source, stream, **kwargs)
 
     def predict(
@@ -530,7 +534,7 @@ class Model(torch.nn.Module):
             - The method sets up a new predictor if not already present and updates its arguments with each call,
               rebuilding it when an argument applied at model or tracker setup changes or a different `predictor` class
               is passed.
-            - For SAM-type models, 'prompts' can be passed as a keyword argument.
+            - For SAM-type models and YOLOE visual prompts, 'prompts' can be passed as a keyword argument.
         """
         if source is None:
             source = "https://ultralytics.com/images/boats.jpg" if self.task == "obb" else ASSETS
@@ -540,9 +544,9 @@ class Model(torch.nn.Module):
             x in ARGV for x in ("predict", "track", "mode=predict", "mode=track")
         )
 
-        custom = {"conf": 0.25, "batch": 1, "save": is_cli, "mode": "predict", "rect": True, "embed": None}
+        custom = {"conf": None, "batch": 1, "save": is_cli, "mode": "predict", "rect": True, "embed": None}
         kwargs = _handle_deprecation(kwargs)
-        prompts = kwargs.pop("prompts", None)  # for SAM-type models
+        prompts = kwargs.pop("prompts", None)  # for SAM-type models and YOLOE visual prompts
         args = {**self.overrides, **custom, **kwargs}  # highest priority args on the right
         args["quantize"] = QUANTIZE_ALIASES.get(str(q := args.get("quantize")).lower(), q)  # unset quantize is FP32
 
@@ -553,7 +557,7 @@ class Model(torch.nn.Module):
             or any(getattr(current.args, k) != args[k] for k in PREDICTOR_SETUP_KEYS if k in args)
         ):
             current = (predictor or self._smart_load("predictor"))(overrides=args, _callbacks=self.callbacks)
-            current.setup_model(model=self.model, verbose=is_cli)
+            current.setup_model(model=self.model, verbose=is_cli and current.args.verbose)
             self.predictor, cfg = current, current.args
         else:  # the predictor applies cfg under its lock, so concurrent calls never run with each other's args
             base_args = {
@@ -564,7 +568,7 @@ class Model(torch.nn.Module):
             cfg = get_cfg(base_args, {**custom, **kwargs})
             cfg.show = cfg.show and checks.check_imshow(warn=True)
         cfg.prompts = prompts or {}  # FastSAM reads these per-call args, which its predictor applies under its lock
-        if prompts and hasattr(current, "set_prompts"):  # for SAM-type models
+        if prompts and hasattr(current, "set_prompts"):  # SAM-type and YOLOE visual-prompt predictors
             current.set_prompts(prompts)
         return current.predict_cli(source, cfg=cfg) if is_cli else current(source=source, stream=stream, cfg=cfg)
 
@@ -713,8 +717,7 @@ class Model(torch.nn.Module):
                   the Intel GPU and NPU with format='openvino' or 'litert'.
 
         Returns:
-            (polars.DataFrame): A Polars DataFrame with benchmark results for each format, including file size, metric,
-                and inference time.
+            (Polars): A built-in table with file size, metric, and inference time for each format.
 
         Raises:
             TypeError: If the model is not a PyTorch model.
@@ -785,6 +788,8 @@ class Model(torch.nn.Module):
             'path/to/exported/model.onnx'
         """
         self._check_is_pytorch_model()
+        if self.task == "ocr":
+            return str(self.model.export(**_handle_deprecation(kwargs)))
         from .exporter import Exporter, export_formats
 
         custom = {
@@ -800,10 +805,10 @@ class Model(torch.nn.Module):
         except Exception:
             formats = export_formats()
             export_format = args.get("format", DEFAULT_CFG_DICT["format"])
-            format_name = dict(zip(formats["Argument"], formats["Format"])).get(
-                str(export_format).lower(), export_format
-            )
-            LOGGER.info(f"Export to {format_name} in the cloud with Ultralytics Platform: {PLATFORM_URL}")
+            fmt = str(export_format).lower()
+            if fmt != "rdk":
+                format_name = dict(zip(formats["Argument"], formats["Format"])).get(fmt, export_format)
+                LOGGER.info(f"Export to {format_name} in the cloud with Ultralytics Platform: {PLATFORM_URL}")
             raise
 
     def train(
@@ -934,7 +939,8 @@ class Model(torch.nn.Module):
             *args (Any): Positional arguments forwarded to Ray Tune's `run_ray_tune` (space, grace_period,
                 gpu_per_trial) when `use_ray=True`; the internal Tuner raises a TypeError if any are given.
             **kwargs (Any): Additional keyword arguments for tuning configuration. These are combined with model
-                overrides and defaults to configure the tuning process.
+                overrides and defaults to configure the tuning process. Training uses `optimizer="SGD"` unless
+                `optimizer` is passed here or included in `space`.
 
         Returns:
             (ray.tune.ResultGrid | None): When use_ray=True, returns a ResultGrid with hyperparameter search results.
@@ -953,7 +959,7 @@ class Model(torch.nn.Module):
         """
         self._check_is_pytorch_model()
         if "optimizer" not in (kwargs.get("space") or {}):
-            kwargs.setdefault("optimizer", "AdamW")
+            kwargs.setdefault("optimizer", "SGD")
         if use_ray:
             from ultralytics.utils.tuner import run_ray_tune
 
@@ -1143,8 +1149,7 @@ class Model(torch.nn.Module):
             >>> model.reset_callbacks()
             # All callbacks are now reset to their default functions
         """
-        for event in callbacks.default_callbacks:
-            self.callbacks[event] = [callbacks.default_callbacks[event][0]]
+        self.callbacks.update(callbacks.get_default_callbacks())
 
     @staticmethod
     def _reset_ckpt_args(args: dict[str, Any]) -> dict[str, Any]:
@@ -1174,13 +1179,11 @@ class Model(torch.nn.Module):
         data = self.overrides.get("data")
         if checks.check_data_portable(data):
             return data
-        if not isinstance(data, (str, Path)):  # absent, or a YOLOE multi-source training dict
-            data = None
         default = TASK2DATA.get(self.task)
         LOGGER.warning(
             f"Checkpoint dataset '{data}' was not found. Using default 'data={default}'. Pass data=... to validate on "
             f"the original dataset."
-            if data
+            if isinstance(data, (str, Path)) and data and Path(self.overrides["model"]).name not in GITHUB_ASSETS_NAMES
             else f"'data' argument is missing. Using default 'data={default}'."
         )
         return default

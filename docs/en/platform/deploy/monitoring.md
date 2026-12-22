@@ -180,9 +180,9 @@ Available charts depend on the task and collected predictions:
 | **Prediction Dimensions** | Prediction width and height relative to the input image, when box dimensions are available                      |
 | **Prediction Locations**  | Spatial heatmap of predictions, when location data is available                                                 |
 
-![Ultralytics Platform Deployment Monitoring Prediction Statistics](https://cdn.ul.run/i/8e9d5dd5c93505e96cbb524694b69cc2.avif)<!-- screenshot -->
+![Ultralytics Platform Deployment Monitoring Prediction Statistics](https://cdn.ul.run/i/eaeeb78b84796810565f58105ea06fe6.avif)<!-- screenshot -->
 
-![Ultralytics Platform Deployment Monitoring Confidence And Spatial Statistics](https://cdn.ul.run/i/aa6ad619255bb1a784ab78a54803fb52.avif)<!-- screenshot -->
+![Ultralytics Platform Deployment Monitoring Confidence And Spatial Statistics](https://cdn.ul.run/i/7e334ac35cfc12dd48cafc7f7c5aa6d1.avif)<!-- screenshot -->
 
 !!! tip "Interpreting Statistics"
 
@@ -239,7 +239,7 @@ returns a `nextPageToken` for paging further back.
 
 ## Code Examples
 
-The **Docs** result tab in each deployment's `Predict` tab shows ready-to-use API code with the endpoint URL and, for
+The **Code** view in each deployment's `Predict` tab shows ready-to-use API code with the endpoint URL and, for
 workspace owners, the deployment's bound API key filled in, ready to copy and run. Non-owners see a `YOUR_API_KEY`
 placeholder:
 
@@ -275,14 +275,11 @@ placeholder:
     formData.append("imgsz", "640");
 
     // Send image for inference
-    const response = await fetch(
-      "https://YOUR_DEPLOYMENT_URL.run.app/predict",
-      {
+    const response = await fetch("https://YOUR_DEPLOYMENT_URL.run.app/predict", {
         method: "POST",
         headers: { Authorization: "Bearer YOUR_API_KEY" },
         body: formData,
-      }
-    );
+    });
 
     const result = await response.json();
     console.log(result);
@@ -302,7 +299,7 @@ placeholder:
 
 !!! note "Auto-Populated Credentials"
 
-    In the deployment's `Predict` tab **Docs** examples, the endpoint URL and, for workspace owners, the deployment's [bound API key](endpoints.md#authentication) are filled in for you. See [API Keys](../account/api-keys.md) to generate a key.
+    In the **Code** view of the deployment's `Predict` tab, the endpoint URL and, for workspace owners, the deployment's [bound API key](endpoints.md#authentication) are filled in for you. See [API Keys](../account/api-keys.md) to generate a key.
 
 ## Deployment Predict
 

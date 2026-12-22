@@ -39,10 +39,10 @@ WARNING ⚠️ format='tflite' is deprecated as of 8.4.83 and has been replaced 
 It then runs the LiteRT export and writes `yolo26n.tflite` next to the checkpoint. Releases 8.4.83 to 8.4.141 had an `end2end` argument and defaulted to `nms=False`, so their YOLO26 exports kept the NMS-free `(1, 300, 6)` output by default.
 
 - **Same model**: for FP32 and `quantize="w8a32"`, the model data in the file is byte-identical to the one `format="litert"` writes, and the two files differ only in the export time stored in the metadata. A calibrated `quantize=8` or `"w8a16"` export has the same size with both values, and its bytes can differ from one run to the next: `quantize=8` runs with the same value differed too.
-- **Arguments and errors**: the arguments, checks, and messages are those of [LiteRT](litert.md#export-arguments), and the messages name `litert`: `quantize=16`, for example, stops with `quantize=16 (FP16) is not supported; format='litert' supports quantize=8 (INT8), 'w8a16' (INT8 weights + INT16 activations), 'w8a32' (dynamic INT8), 32 or None (FP32).`
+- **Arguments and errors**: the arguments, checks, and messages are those of [LiteRT](litert.md#export-arguments), and the messages name `litert`: `quantize=16`, for example, stops with `quantize=16 (FP16) is not supported; format='litert' supports quantize=8 (INT8), 'w8a16' (INT8 weights + 16-bit activations), 'w8a32' (dynamic INT8), 32 or None (FP32).`
 - **Earlier precision flags**: `int8=True` still selects `quantize=8` and writes `yolo26n_int8.tflite`; `half=True` selects `quantize=16` and stops with the same message.
 - **Export host**: the export runs on Linux x86-64 and on macOS with Apple silicon, with Python 3.10 or newer. On Windows and on Linux ARM64, such as a Raspberry Pi, it stops with `LiteRT export only supported on Linux x86 and macOS`.
-- **Packages**: the first export installs `litert-torch`, `ai-edge-litert`, and `ai-edge-quantizer`. After a plain `pip install ultralytics`, that install can replace PyTorch and [stop the first export](litert.md#limitations-and-troubleshooting); installing `ultralytics[export-litert]` beforehand avoids it.
+- **Packages**: the first export installs `litert-torch`, `ai-edge-litert`, and `litert-quantizer`. After a plain `pip install ultralytics`, that install can replace PyTorch and [stop the first export](litert.md#limitations-and-troubleshooting); installing `ultralytics[export-litert]` beforehand avoids it.
 - **TF.js**: `format="tfjs"` is deprecated in the same way and writes the same `yolo26n.tflite` instead of a `yolo26n_web_model/` directory. See the [TF.js page](tfjs.md).
 
 ## Migrate to LiteRT
@@ -152,7 +152,7 @@ Benchmark the target device and confirm accelerator placement in its runtime log
 ## Next Steps
 
 - **[LiteRT](litert.md)**: the current export, with its [quantization schemes](litert.md#quantization), [output format](litert.md#output-format), [Android, iOS, and browser deployment guides](litert.md#deployment-guides), [Intel GPU and NPU inference](litert.md#intel-gpu-and-npu-inference), and [current measurements](litert.md#measured-performance).
-- **[TF SavedModel](tf-savedmodel.md)**: `format="saved_model"` still converts through `onnx2tf`. Load its `yolo26n_saved_model/` directory with `YOLO()`, not the channels-last `.tflite` files that the current `format="saved_model"` export writes inside it. Unlike the files of the 8.4.82 `format="tflite"` export above, their raw `(1, 84, 8400)` output has box coordinates in input pixels, and `YOLO()` placed every box in the bottom-right image corner when it loaded such a `yolo26n_float32.tflite`.
+- **[TF SavedModel](tf-savedmodel.md)**: `format="saved_model"` writes a `yolo26n_saved_model/` directory for TensorFlow and TensorFlow Serving. It holds no `.tflite` files; export [LiteRT](litert.md) for those.
 - **[Coral Edge TPU](edge-tpu.md)**: `format="edgetpu"` compiles a full-integer `.tflite` model for Coral accelerators.
 - **[MediaTek Dimensity](mediatek.md)**: Android deployment of LiteRT models on MediaTek phones.
 

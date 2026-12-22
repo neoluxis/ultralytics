@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib import parse
 from uuid import uuid4
 
-from ultralytics.utils import ASSETS_URL, LOGGER, REQUEST_HEADERS, TQDM, checks, clean_url, emojis, is_online, url2file
+from ultralytics.utils import ASSETS_URL, LOGGER, REQUEST_HEADERS, TQDM, clean_url, emojis, is_online, url2file
 
 # Define Ultralytics GitHub assets maintained at https://github.com/ultralytics/assets
 GITHUB_ASSETS_REPO = "ultralytics/assets"
@@ -28,6 +28,7 @@ GITHUB_ASSETS_NAMES = frozenset(
     + [f"yolo26{k}-{suffix}.pt" for k in "nsmlx" for suffix in ("distill", "sem-ade20k")]
     + [f"yolo26{k}-reid.onnx" for k in "nsmlx"]
     + [f"yolo26{k}-text.pt" for k in "nsmlx"]
+    + [f"yolo26{k}-ocr.pt" for k in "nsmlx"]
     + [f"yolov5{k}{resolution}u.pt" for k in "nsmlx" for resolution in ("", "6")]
     + [f"yolov3{k}u.pt" for k in ("", "-spp", "-tiny")]
     + [f"yolov8{k}-world.pt" for k in "smlx"]
@@ -52,11 +53,6 @@ GITHUB_ASSETS_NAMES = frozenset(
         "yolo11n-grayscale.pt",
         "yolov8x-pose-p6.pt",
         "calibration_image_sample_data_20x128x128x3_float32.npy.zip",
-        "PP-OCRv6_medium_rec.onnx",
-    ]
-    + [
-        f"{k}_PP-OCRv5_mobile_rec.onnx"
-        for k in ["arabic", "cyrillic", "devanagari", "el", "en", "eslav", "korean", "latin", "ta", "te", "th"]
     ]
 )
 GITHUB_ASSETS_STEMS = frozenset(k.rpartition(".")[0] for k in GITHUB_ASSETS_NAMES)
@@ -326,8 +322,6 @@ def safe_download(
     if "://" not in url and Path(url).is_file():  # local file path ('://' check required in Windows Python<3.10)
         f = Path(url)
     else:
-        import requests  # scoped as slow import
-
         url = url.replace(" ", "%20")  # encode spaces for curl compatibility
 
         f = Path(dir or ".") / (file or url2file(url))  # URL converted to filename
@@ -364,6 +358,8 @@ def safe_download(
                             b"".join(re.findall(rb"(?im)^content-encoding:\s*(\S+)", final_headers)).decode().lower()
                         )
                     else:  # requests download; timeout bounds connect and per-chunk read gaps, not total transfer
+                        import requests
+
                         headers = {"Accept-Encoding": "identity", **REQUEST_HEADERS}
                         if resume:
                             headers["Range"] = f"bytes={resume}-"
@@ -563,10 +559,10 @@ def attempt_download_asset(
     Examples:
         >>> file_path = attempt_download_asset("yolo26n.pt", repo="ultralytics/assets")
     """
-    from ultralytics.utils import SETTINGS  # scoped for circular import
+    from ultralytics.utils import SETTINGS, checks
 
     # YOLOv3/5u updates
-    file = Path(checks.check_yolov5u_filename(str(file).strip().replace("'", "")))
+    file = Path(checks.check_yolov5u_filename(str(file).strip()))
     if file.exists():
         return str(file)
     elif (SETTINGS["weights_dir"] / file).exists():
@@ -622,7 +618,7 @@ def download(
         exist_ok (bool, optional): Whether to overwrite existing contents during unzipping.
 
     Examples:
-        >>> download("https://github.com/ultralytics/assets/releases/download/v0.0.0/bus.jpg", dir="path/to/dir")
+        >>> download("https://ultralytics.com/images/bus.jpg", dir="path/to/dir")
     """
     dir = Path(dir or Path.cwd())
     dir.mkdir(parents=True, exist_ok=True)  # make directory

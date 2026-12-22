@@ -8,7 +8,6 @@ import socket
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from math import isfinite
 from pathlib import Path, PureWindowsPath
 from time import time
 
@@ -20,6 +19,7 @@ from ultralytics.utils import (
     PYTHON_VERSION,
     SETTINGS,
     TESTS_RUNNING,
+    _sanitize_json_value,
     colorstr,
 )
 
@@ -75,23 +75,12 @@ def _validation_payload(image_metrics, sample_limit=5_000, extremes_limit=100):
     }
 
 
-def _sanitize_json_value(value):
-    """Make payloads JSON-encodable: non-finite floats become None and other non-JSON values become strings."""
-    if isinstance(value, dict):
-        return {k: _sanitize_json_value(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_json_value(v) for v in value]
-    if isinstance(value, float):
-        return value if isfinite(value) else None  # avoid "Out of range float values are not JSON compliant" warnings
-    return value if value is None or isinstance(value, (bool, int, str)) else str(value)  # e.g. np.int64, Path
-
-
 def _send(event, data, project, name, model_id=None, retry=2, timeout=30):
     """Send a training event using the SDK's retry policy."""
     global _api_key
     if not _api_key:
         return None
-    import httpx
+    import httpx2
 
     from ultralytics import APIError, Platform
 
@@ -102,7 +91,7 @@ def _send(event, data, project, name, model_id=None, retry=2, timeout=30):
             base_url=PLATFORM_URL,
             max_retries=retry - 1,
             retry_methods=("POST",),
-            http_client=httpx.Client(follow_redirects=True),
+            http_client=httpx2.Client(follow_redirects=True),
         ) as client:
             response = client.training.metrics(
                 event=event, data=_sanitize_json_value(data), timeout=timeout, **identity
@@ -145,7 +134,7 @@ def _upload_file(file_path, project, name, progress=False, retry=1, model_id=Non
         LOGGER.warning(f"{PREFIX}File not found: {file_path}")
         return None
     file_size = file_path.stat().st_size
-    import httpx
+    import httpx2
 
     from ultralytics import APIError, Platform
 
@@ -159,7 +148,7 @@ def _upload_file(file_path, project, name, progress=False, retry=1, model_id=Non
             base_url=PLATFORM_URL,
             max_retries=2,
             retry_methods=("POST",),
-            http_client=httpx.Client(follow_redirects=True),
+            http_client=httpx2.Client(follow_redirects=True),
         ) as client:
             data = client.models.upload_checkpoint(
                 filename=file_path.name, size=file_size if visual else None, timeout=30, **identity

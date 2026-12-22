@@ -76,6 +76,13 @@ def test_export_onnx(nms, isolated_model):
     YOLO(file)(SOURCE, imgsz=32)  # exported model inference
 
 
+def test_export_onnx_embed(isolated_model):
+    """Test `embed=1` appends the finest Detect feature map to the ONNX outputs for the tracker to sample."""
+    model = YOLO(YOLO(isolated_model).export(format="onnx", imgsz=32, embed=1))
+    model.track(SOURCE, imgsz=32)
+    assert model.predictor.model.feats[0].shape[2:] == (4, 4)  # stride-8 map of a 32 px input
+
+
 @pytest.mark.skipif(not TORCH_1_13, reason="ONNX export with NMS requires torch>=1.13")
 def test_export_onnx_nms_conf(isolated_model):
     """Bake explicit zero confidence into the NMS graph instead of the 0.25 default."""
@@ -91,6 +98,17 @@ def test_export_onnx_nms_conf(isolated_model):
         if n.op_type == "Greater" and n.input[1] in initializers
     }
     assert 0.0 in thresholds
+
+
+@pytest.mark.skipif(not TORCH_1_13, reason="ONNX export with NMS requires torch>=1.13")
+def test_export_onnx_nms_obb(tmp_path, solution_assets):
+    """Test OBB ONNX export with NMS keeps every PyTorch box on a dense image, see #21862 and #22487."""
+    import cv2
+
+    im = cv2.imread(str(solution_assets("boats")))[:, :1080]  # square, so PyTorch and the static export see one input
+    model = isolated_model_path(tmp_path, WEIGHTS_DIR / TASK2MODEL["obb"])
+    file = YOLO(model).export(format="onnx", imgsz=640, nms=True)
+    assert len(YOLO(file)(im, imgsz=640)[0]) == len(YOLO(model)(im, imgsz=640)[0])
 
 
 @pytest.mark.slow
@@ -407,10 +425,10 @@ def test_export_coreml_rtdetr():
 
 
 @pytest.mark.skipif(not LINUX, reason="TF suffers from install conflicts on Windows and macOS")
-def test_export_pb(isolated_model):
-    """Test YOLO export to TensorFlow's Protobuf (*.pb) format."""
-    model = YOLO(isolated_model)
-    file = model.export(format="pb", imgsz=32)
+@pytest.mark.parametrize("task", TASKS)
+def test_export_pb(task, tmp_path):
+    """Test YOLO export to TensorFlow's Protobuf (*.pb) format for every task."""
+    file = YOLO(isolated_model_path(tmp_path, WEIGHTS_DIR / TASK2MODEL[task])).export(format="pb", imgsz=32)
     YOLO(file)(SOURCE, imgsz=32)
 
 
@@ -577,7 +595,7 @@ def test_export_nxp(task, tmp_path):
 )
 def test_export_litert_matrix(task, quantize):
     """Test YOLO export to LiteRT format (FP32, static INT8, static w8a16, and dynamic w8a32) for various tasks."""
-    file = Path(YOLO(TASK2MODEL[task]).export(format="litert", imgsz=32, quantize=quantize))
+    file = Path(YOLO(TASK2MODEL[task]).export(format="litert", imgsz=32, quantize=quantize, data=TASK2DATA[task]))
     assert file.is_file() and file.suffix == ".tflite", f"LiteRT export is not a single .tflite for '{task}': {file}"
     # Contract: exports keep float32 graph I/O (int8/int16 stays internal) so downstream runtimes feed/read floats
     # without boundary (de)quantization; an int8/int16 I/O regression would silently break on-device consumers.

@@ -77,7 +77,7 @@ Onboarding is a single screen, available in the same languages as the Platform (
 - **Display name** and **username** - Both arrive filled in from your account. The username is your profile URL and is permanent
 - **Data region** - US, EU, or AP, with the closest one preselected and a live latency reading for each
 - **Company** and **primary use case** - Optional
-- **Promo or referral code** - Optional. Select **Have a promo or referral code?** to enter one; a valid code shows the promo credits it adds at signup, and a Platform link that carries a code opens the field already filled in. Skipped a promo code? [Redeem it](account/billing.md#redeem-a-promo-code) later in Billing, unless you entered a referral code here, since each account redeems one code; referral codes work only here
+- **Promo or referral code** - Optional. Select **Have a promo or referral code?** to enter one; a valid promo code shows the credits it adds at signup, a valid referral code shows the $10 in bonus credits that unlocks after $20 in top-ups, and a Platform link that carries a code opens the field already filled in. Skipped a promo code? [Redeem it](account/billing.md#redeem-a-promo-code) later in Billing, unless you entered a referral code here, since each account redeems one code; referral codes work only here
 
 Select **Get started** to finish signup and claim your welcome credits.
 
@@ -102,7 +102,7 @@ The sidebar provides access to all Platform sections:
 | **Top**     | Search      | Quick search across all your resources (Cmd+K)                                        |
 |             | Home        | Dashboard with quick actions and recent activity                                      |
 |             | Explore     | Discover public datasets, images, projects, and models                                |
-|             | Agents      | Build visual [Agents](agents.md) workflows with YOLO, conditions, and VLMs            |
+|             | Agents      | Build visual [Agents](agents.md) workflows with YOLO, language models, and conditions |
 | **Content** | Annotate    | Your datasets, with a `+` shortcut to create one                                      |
 |             | Train       | Your projects containing trained models                                               |
 |             | Deployments | Your deployments, each opening its deployment page, with a `+` shortcut to create one |
@@ -152,18 +152,20 @@ Press `Cmd+K` (Mac) or `Ctrl+K` (Windows/Linux) to open the search bar. Search a
 
 ### AI Chat Assistant
 
-Click **Ask AI** to work with an AI agent that automates tasks across Ultralytics Platform. It works directly with your datasets and models to annotate images, run training experiments, compare results, and export or deploy models. See [AutoTrain with Ask AI](train/autotrain.md) for example prompts and setup for your own coding agent. To show it a screenshot or a training log, attach up to 3 files (3 MB in total): click `+` and choose **Add Photos & Files**, drag them into the chat, or paste an image with `Cmd/Ctrl+V`.
+Click **Ask AI** to work with an AI agent that automates tasks across Ultralytics Platform. It works directly with your datasets and models to annotate images, run training experiments, compare results, and export or deploy models. Try the [AutoTrain prompts](train/autotrain.md#prompts-to-try) on your own project. To show it a screenshot or a training log, attach up to 3 files (3 MB in total): click `+` and choose **Add Photos & Files**, drag them into the chat, or paste an image with `Cmd/Ctrl+V`.
+
+To work from another app, [connect an assistant with MCP](mcp.md#connect) and ask it to list your datasets. For help writing YOLO code locally, [install Agent Skills](../integrations/agent-skills.md#installation).
 
 ### Onboarding Tours
 
 The Platform includes guided tours that introduce key features as you explore different sections:
 
-| Tour                       | Trigger                                                                                                                                                                                | What It Covers                                                                                                                                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Nav Tour**               | First visit to Home after onboarding                                                                                                                                                   | Explore, Agents, Annotate, Train, Deploy, Your Account                                                                                                                                                          |
-| **Project Tour**           | Owner's first visit to a project page                                                                                                                                                  | Models, Training Charts, Train a Model                                                                                                                                                                          |
-| **Dataset Tour**           | Owner's first visit to a dataset page                                                                                                                                                  | Images, Dataset Splits, Classes, Train a Model, Upload Images                                                                                                                                                   |
-| **Ultralytics VLM1 Intro** | On desktop, the first unlabeled image you open with edit rights in a detection dataset of up to 200 classes where [smart annotation](data/annotation.md#annotation-modes) is available | A **Try Ultralytics VLM1** callout: **Predict now** switches to Smart mode and labels the image with [Ultralytics VLM1](data/annotation.md#ultralytics-vlm1), 2B unless Ultralytics VLM1 4B is already selected |
+| Tour                       | Trigger                                                                                                                                                                                              | What It Covers                                                                                                                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Nav Tour**               | First visit to Home after onboarding                                                                                                                                                                 | Explore, Agents, Annotate, Train, Deploy, Your Account                                                                                                                                                          |
+| **Project Tour**           | Owner's first visit to a project page                                                                                                                                                                | Models, Training Charts, Train a Model                                                                                                                                                                          |
+| **Dataset Tour**           | Owner's first visit to a dataset page                                                                                                                                                                | Images, Dataset Splits, Classes, Train a Model, Upload Images                                                                                                                                                   |
+| **Ultralytics VLM1 Intro** | On desktop, the first unlabeled image you open with edit rights in a detect, segment, or OBB dataset of up to 200 classes where [smart annotation](data/annotation.md#annotation-modes) is available | A **Try Ultralytics VLM1** callout: **Predict now** switches to Smart mode and labels the image with [Ultralytics VLM1](data/annotation.md#ultralytics-vlm1), 2B unless Ultralytics VLM1 4B is already selected |
 
 !!! tip "Enterprise Users"
 
@@ -302,9 +304,9 @@ After training completes, test your model directly in the browser:
 2. Upload an image, drag and drop, capture one from your webcam, or click an example image (auto-inference on drop)
 3. View task-appropriate prediction overlays, per-stage timings (preprocess, inference, postprocess, network), and the raw JSON response
 
-![Ultralytics Platform Model Predict Tab With Detections Overlay](https://cdn.ul.run/i/453e43098a80567abbd059750bdd7836.avif)<!-- screenshot -->
+![Ultralytics Platform Model Predict Tab With Detections Overlay](https://cdn.ul.run/i/f23a7d7816ed5d941f9124a93177e4b8.avif)<!-- screenshot -->
 
-Adjust inference parameters:
+Click the settings button at the top of the panel, which shows values such as `0.25 · 0.50 · 640`, to adjust inference parameters:
 
 | Parameter      | Default | Description                       |
 | -------------- | ------- | --------------------------------- |
@@ -312,7 +314,7 @@ Adjust inference parameters:
 | **IoU**        | 0.5     | Control overlap for NMS           |
 | **Image Size** | 640     | Resize input for inference        |
 
-Under **API Docs**, the `Predict` tab shows example code in Python, JavaScript, and cURL, pre-filled with the parameters you selected above. Deploy the model first, then replace the placeholder URL and key with the values from your endpoint:
+The **Code** view of the `Predict` tab shows example code in Python, JavaScript, and cURL, pre-filled with the parameters you selected above. Deploy the model first, then replace the placeholder URL and key with the values from your endpoint:
 
 === "Python"
 
@@ -407,7 +409,7 @@ yolo train model=yolo26n.pt data=coco.yaml epochs=100 project=username/my-projec
 
 !!! note "Requirements"
 
-    Local training with metric streaming requires **Python>=3.11** and **ultralytics>=8.4.120**. API keys start with `ul_` followed by 40 hex characters (43 characters total) and are full-access tokens scoped to your workspace.
+    Local training with metric streaming requires **Python>=3.11** and **ultralytics>=8.4.233**. API keys start with `ul_` followed by 40 hex characters (43 characters total) and are full-access tokens scoped to your workspace.
 
 Read more about [API keys](account/api-keys.md), [dataset URIs](data/datasets.md#dataset-uri), and [remote training](train/cloud-training.md#remote-training).
 

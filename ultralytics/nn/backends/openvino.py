@@ -18,17 +18,23 @@ from .base import BaseBackend
 class OpenVINOBackend(BaseBackend):
     """Intel OpenVINO inference backend for Intel hardware acceleration.
 
-    Loads and runs inference with Intel OpenVINO IR models (*_openvino_model/ directories). Supports automatic device
-    selection and Intel-specific device targeting.
+    Loads OpenVINO IR directories, XML files, or ONNX models. Supports automatic device selection and Intel-specific
+    device targeting.
     """
 
+    def __init__(self, weight: str | Path, device: torch.device | str, fp16: bool = False, bf16: bool = False):
+        """Initialize OpenVINO backend with optional CPU BF16 precision hint."""
+        self.bf16 = bf16
+        super().__init__(weight, device, fp16)
+
     def load_model(self, weight: str | Path) -> None:
-        """Load an Intel OpenVINO IR model from a .xml/.bin file pair or model directory.
+        """Load an OpenVINO IR or ONNX model.
 
         Args:
-            weight (str | Path): Path to the .xml file or directory containing OpenVINO model files.
+            weight (str | Path): Path to an .onnx file, .xml file, or OpenVINO model directory.
         """
         LOGGER.info(f"Loading {weight} for OpenVINO inference...")
+        w = Path(weight)
         check_requirements("openvino>=2024.0.0")
         import openvino as ov
 
@@ -48,12 +54,11 @@ class OpenVINOBackend(BaseBackend):
             LOGGER.warning(f"OpenVINO device '{device_name}' not available. Using '{fallback_device}' instead.")
             device_name = fallback_device
 
-        w = Path(weight)
         if not w.is_file():
             w = next(w.glob("*.xml"))
 
-        ov_model = core.read_model(model=str(w), weights=w.with_suffix(".bin"))
-
+        read_model = partial(core.read_model, str(w))  # OpenVINO finds the matching .bin for XML models
+        ov_model = read_model()
         self.apply_metadata(self.read_metadata(w))
 
         # OpenVINO CPU plugin crashes running INT8 models with dynamic shapes on Intel AMX CPUs (Sapphire Rapids and
@@ -61,8 +66,9 @@ class OpenVINOBackend(BaseBackend):
         # reshaping and recompiling per input shape in forward() instead
         cpuinfo = Path("/proc/cpuinfo")
         self.read_model = (
-            partial(core.read_model, model=str(w), weights=w.with_suffix(".bin"))
+            read_model
             if device_name in {"CPU", "AUTO"}
+            and len(ov_model.inputs) == 1
             and ov_model.input().get_partial_shape().is_dynamic
             and any(op.get_type_name() == "FakeQuantize" for op in ov_model.get_ops())
             and LINUX
@@ -76,10 +82,13 @@ class OpenVINOBackend(BaseBackend):
         # Force sync inference because AsyncInferQueue can hang indefinitely on Intel and AMD CPUs, see
         # https://github.com/ultralytics/ultralytics/issues/25923.
         config = {"PERFORMANCE_HINT": "LATENCY"}
-        # ARM CPUs default to FP16, which also collapses embedded NMS class-offset boxes into duplicates
-        if ARM64 and device_name == "CPU" and (LINUX or self.metadata.get("args", {}).get("nms")):
+        # ARM CPUs and Intel GPUs default to FP16, which also collapses embedded NMS class-offset boxes into duplicates
+        nms = self.metadata.get("args", {}).get("nms")
+        if (ARM64 and device_name == "CPU" and (LINUX or nms)) or (nms and device_name.startswith(("GPU", "AUTO"))):
             config["EXECUTION_MODE_HINT"] = ov.properties.hint.ExecutionMode.ACCURACY
             config["INFERENCE_PRECISION_HINT"] = ov.Type.f32
+        elif self.bf16 and not WINDOWS and not ARM64 and device_name == "CPU":
+            config["INFERENCE_PRECISION_HINT"] = ov.Type.bf16
         if device_name.startswith("NPU"):  # NPU is wrong at batch>1, so compile batch 1 and AutoBackend splits batches
             shape = list(ov_model.input().partial_shape)
             if self.metadata.get("dynamic"):  # NPU needs static shapes, so pin dynamic exports to imgsz
@@ -95,7 +104,7 @@ class OpenVINOBackend(BaseBackend):
 
         self.compile_model = partial(core.compile_model, device_name=device_name, config=config)
         self.ov_compiled_model = self.compile_model(ov_model)
-        if LINUX and device_name == "CPU":  # CPU plugin ignores cgroup v2 quotas, openvinotoolkit/openvino#37838
+        if LINUX and device_name == "CPU":  # CPU plugin ignores cgroup quotas, openvinotoolkit/openvino#37838
             native = self.ov_compiled_model.get_property("INFERENCE_NUM_THREADS")
             if (threads := cpu_threads(native)) < native:  # recompile only when the quota is tighter than the pool
                 config["INFERENCE_NUM_THREADS"] = threads  # partial holds this dict, so reshape recompiles keep it
@@ -109,16 +118,18 @@ class OpenVINOBackend(BaseBackend):
         self.prefetch = device_name == "CPU"
         self.ov = ov
 
-    def forward(self, im: torch.Tensor) -> list[np.ndarray]:
+    def forward(self, *ims: torch.Tensor) -> list[np.ndarray]:
         """Run Intel OpenVINO inference.
 
         Args:
-            im (torch.Tensor): Input image tensor in BCHW format, normalized to [0, 1].
+            *ims (torch.Tensor): Input tensor(s) in BCHW format.
 
         Returns:
             (list[np.ndarray]): Model predictions as a list of numpy arrays, one per output layer.
         """
-        im = im.cpu().numpy().astype(np.float32, copy=False)
+        if len(ims) > 1:
+            return list(self.ov_compiled_model([t.cpu().numpy().astype(np.float32, copy=False) for t in ims]).values())
+        im = ims[0].cpu().numpy().astype(np.float32, copy=False)
         if self.read_model is not None and self.ov_compiled_model.input().get_partial_shape() != self.ov.PartialShape(
             im.shape
         ):

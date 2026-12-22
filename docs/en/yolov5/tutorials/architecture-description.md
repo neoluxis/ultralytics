@@ -139,7 +139,7 @@ YOLOv5 applies several training strategies to enhance the model's performance. T
 - **Multiscale Training**: The input images are randomly rescaled within a range of 0.5 to 1.5 times their original size during the training process.
 - **AutoAnchor**: This strategy optimizes the prior [anchor boxes](https://www.ultralytics.com/glossary/anchor-boxes) to match the statistical characteristics of the ground truth boxes in your custom data.
 - **Warmup and Cosine LR Scheduler**: A method to adjust the [learning rate](https://www.ultralytics.com/glossary/learning-rate) to enhance model performance.
-- **Exponential Moving Average (EMA)**: A strategy that uses the average of parameters over past steps to stabilize the training process and reduce generalization error.
+- **[Exponential Moving Average (EMA)](https://www.ultralytics.com/glossary/exponential-moving-average-ema)**: A strategy that uses the average of parameters over past steps to stabilize the training process and reduce generalization error.
 - **[Mixed Precision](https://www.ultralytics.com/glossary/mixed-precision) Training**: A method to perform operations in [half-precision](https://www.ultralytics.com/glossary/half-precision) format, reducing memory usage and enhancing computational speed.
 - **Hyperparameter Evolution**: A strategy to automatically tune hyperparameters to achieve optimal performance. See the [Hyperparameter Evolution](hyperparameter-evolution.md) tutorial.
 
@@ -161,7 +161,7 @@ The overall [loss function](https://www.ultralytics.com/glossary/loss-function) 
 
 The objectness losses of the three prediction layers (`P3`, `P4`, `P5`) are weighted differently. The balance weights are `[4.0, 1.0, 0.4]` respectively. This approach ensures that the predictions at different scales contribute appropriately to the total loss.
 
-![YOLOv5 objectness loss balance formula](https://latex.codecogs.com/svg.image?L_{obj}=4.0\cdot&space;L_{obj}^{small}+1.0\cdot&space;L_{obj}^{medium}+0.4\cdot&space;L_{obj}^{large})
+![YOLOv5 objectness loss balance formula](https://latex.codecogs.com/svg.image?L_{obj}=4.0\cdot%20L_{obj}^{small}+1.0\cdot%20L_{obj}^{medium}+0.4\cdot%20L_{obj}^{large})
 
 ### 4.3 Eliminate Grid Sensitivity
 
@@ -169,8 +169,8 @@ The YOLOv5 architecture makes some important changes to the box prediction strat
 
 ![Bounding box x-coordinate prediction formula](<https://latex.codecogs.com/svg.image?b_x=\sigma(t_x)+c_x>)
 ![Bounding box y-coordinate prediction formula](<https://latex.codecogs.com/svg.image?b_y=\sigma(t_y)+c_y>)
-![Bounding box width prediction formula](https://latex.codecogs.com/svg.image?b_w=p_w\cdot&space;e^{t_w})
-![Bounding box height prediction formula](https://latex.codecogs.com/svg.image?b_h=p_h\cdot&space;e^{t_h})
+![Bounding box width prediction formula](https://latex.codecogs.com/svg.image?b_w=p_w\cdot%20e^{t_w})
+![Bounding box height prediction formula](https://latex.codecogs.com/svg.image?b_h=p_h\cdot%20e^{t_h})
 
 <img src="https://user-images.githubusercontent.com/31005897/158508027-8bf63c28-8290-467b-8a3e-4ad09235001a.png#pic_center" width=40% alt="YOLOv5 grid computation">
 
@@ -209,7 +209,7 @@ This process follows these steps:
 
 ![Overall maximum ratio formula](<https://latex.codecogs.com/svg.image?r^{max}=max(r_w^{max},r_h^{max})>)
 
-![Anchor matching threshold formula](https://latex.codecogs.com/svg.image?r^{max}<{\rm&space;anchor_t})
+![Anchor matching threshold formula](https://latex.codecogs.com/svg.image?r^{max}<{\rm%20anchor_t})
 
 <img src="https://user-images.githubusercontent.com/31005897/158508119-fbb2e483-7b8c-4975-8e1f-f510d367f8ff.png#pic_center" width=70% alt="YOLOv5 IoU computation">
 

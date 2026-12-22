@@ -106,7 +106,7 @@ Models can be transferred to any device after creation:
 ```python
 model.cpu()  # CPU
 model.cuda()  # GPU
-model.to(device)  # i.e. device=torch.device(0)
+model.to("cuda:0")  # Select the first GPU
 ```
 
 Models can also be created directly on any `device`:
@@ -264,7 +264,7 @@ print(results.pandas().xyxy[0])
 
 ### Sorted Results
 
-Results can be sorted by column, e.g. to sort license plate digit detections left-to-right (x-axis):
+To read text directly from an image or PDF, use [Ultralytics YOLO26-OCR](../../guides/ocr.md). If your YOLOv5 model detects individual digits, sort the detections from left to right by column:
 
 ```python
 results = model(im)  # inference

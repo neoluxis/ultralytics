@@ -106,8 +106,10 @@ from ultralytics.utils.loss import (
 from ultralytics.utils.ops import make_divisible
 from ultralytics.utils.patches import torch_load
 from ultralytics.utils.torch_utils import (
+    _profile_flops,
     fuse_conv_and_bn,
     fuse_deconv_and_bn,
+    get_num_params,
     initialize_weights,
     intersect_dicts,
     is_qat,
@@ -169,14 +171,15 @@ class BaseModel(torch.nn.Module):
             x (torch.Tensor): The input tensor to the model.
             profile (bool): Print the computation time of each layer if True.
             augment (bool): Augment image during prediction.
-            embed (list, optional): A list of layer indices to return embeddings from.
+            embed (list | int, optional): A list of layer indices to return embeddings from, or an int n to return the
+                first n Detect head input feature maps (finest first) after the predictions.
 
         Returns:
-            (torch.Tensor | tuple[torch.Tensor, ...]): The last output of the model, or per-image embedding vectors if
-                `embed` is given.
+            (torch.Tensor | tuple[torch.Tensor, ...]): The last output of the model, per-image embedding vectors if
+                `embed` is a list, or the outputs followed by n feature maps if `embed` is an int.
         """
         if augment:
-            return self._predict_augment(x)
+            return self._predict_augment(x, embed if isinstance(embed, int) else None)
         return self._predict_once(x, profile, embed)
 
     def _predict_once(self, x, profile=False, embed=None):
@@ -185,14 +188,16 @@ class BaseModel(torch.nn.Module):
         Args:
             x (torch.Tensor): The input tensor to the model.
             profile (bool): Print the computation time of each layer if True.
-            embed (list, optional): A list of layer indices to return embeddings from.
+            embed (list | int, optional): A list of layer indices to return embeddings from, or an int n to return the
+                first n Detect head input feature maps (finest first) after the predictions.
 
         Returns:
-            (torch.Tensor | tuple[torch.Tensor, ...]): The last output of the model, or per-image embedding vectors if
-                `embed` is given.
+            (torch.Tensor | tuple[torch.Tensor, ...]): The last output of the model, per-image embedding vectors if
+                `embed` is a list, or the outputs followed by n feature maps if `embed` is an int.
         """
         y, dt, embeddings = [], [], []  # outputs
-        embed = frozenset(range(len(self.model))[i] for i in embed) if embed else {-1}
+        n = embed if isinstance(embed, int) else 0
+        embed = frozenset(range(len(self.model))[i] for i in embed) if embed and not n else {-1}
         max_idx = max(embed)
         for m in self.model:
             if m.f != -1:  # if not from previous layer
@@ -205,15 +210,15 @@ class BaseModel(torch.nn.Module):
                 embeddings.append(torch.nn.functional.adaptive_avg_pool2d(x, (1, 1)).squeeze(-1).squeeze(-1))  # flatten
                 if m.i == max_idx:
                     return torch.unbind(torch.cat(embeddings, 1), dim=0)
-        return x
+        return (*(x if isinstance(x, tuple) else (x,)), *(y[j] for j in m.f[:n])) if n else x
 
-    def _predict_augment(self, x):
+    def _predict_augment(self, x, embed=None):
         """Perform augmentations on input image x and return augmented inference."""
         LOGGER.warning(
             f"{self.__class__.__name__} does not support 'augment=True' prediction. "
             f"Reverting to single-scale prediction."
         )
-        return self._predict_once(x)
+        return self._predict_once(x, embed=embed)
 
     def _profile_one_layer(self, m, x, dt):
         """Profile the computation time and FLOPs of a single layer of the model on a given input.
@@ -223,13 +228,8 @@ class BaseModel(torch.nn.Module):
             x (torch.Tensor): The input data to the layer.
             dt (list): A list to store the computation time of the layer.
         """
-        try:
-            import thop
-        except ImportError:
-            thop = None  # conda support without 'ultralytics-thop' installed
-
         c = m == self.model[-1] and isinstance(x, list)  # is final layer list, copy input as inplace fix
-        flops = thop.profile(m, inputs=[x.copy() if c else x], verbose=False)[0] / 1e9 * 2 if thop else 0
+        _, flops = _profile_flops(m, x.copy() if c else x)
         device = next(self.parameters()).device
         t = time_sync(device)
         for _ in range(10):
@@ -375,6 +375,7 @@ class BaseModel(torch.nn.Module):
             if getattr(self, "names", None) == {i: str(i) for i in range(len(names))}:  # YAML placeholder names
                 self.names = dict(names)
         self.pt_path = getattr(model, "pt_path", None)  # provenance follows the weights selected above
+        self.ckpt_max_det = _checkpoint_max_det(weights, model)
         if verbose:
             LOGGER.info(f"Transferred {len_updated_csd}/{len(self.model.state_dict())} items from pretrained weights")
             if getattr(model, "is_fused", lambda: False)() and not self.is_fused():
@@ -584,29 +585,31 @@ class DetectionModel(BaseModel):
                 continue
             setattr(head, k, v)
 
-    def _predict_augment(self, x):
+    def _predict_augment(self, x, embed=None):
         """Perform augmentations on input image x and return augmented inference and train outputs.
 
         Args:
             x (torch.Tensor): Input image tensor.
+            embed (int, optional): Number of Detect head input feature maps of the unaugmented image to append.
 
         Returns:
-            (tuple[torch.Tensor, None]): Augmented inference output and None for train output.
+            (tuple): Augmented inference output and None for train output, followed by any `embed` feature maps.
         """
         if getattr(self, "end2end", False) or type(self.model[-1]) is not Detect:
             LOGGER.warning("Model does not support 'augment=True', reverting to single-scale prediction.")
-            return self._predict_once(x)
+            return self._predict_once(x, embed=embed)
         img_size = x.shape[-2:]  # height, width
         s = [1, 0.83, 0.67]  # scales
         f = [None, 3, None]  # flips (2-ud, 3-lr)
-        y = []  # outputs
+        y, maps = [], []  # outputs
         for si, fi in zip(s, f):
             xi = scale_img(x.flip(fi) if fi else x, si, gs=int(self.stride.max()))
-            yi = super().predict(xi)[0]  # forward
+            yi, _, *m = super().predict(xi, embed=None if y else embed)  # forward, the first is the unaugmented image
+            maps += m
             yi = self._descale_pred(yi, fi, si, img_size)
             y.append(yi)
         y = self._clip_augmented(y)  # clip augmented tails
-        return torch.cat(y, -1), None  # augmented inference, train
+        return (torch.cat(y, -1), None, *maps)  # augmented inference, train
 
     @staticmethod
     def _descale_pred(p, flips, scale, img_size, dim=1):
@@ -917,7 +920,7 @@ class ClassificationModel(BaseModel):
         self.model, self.save = parse_model(deepcopy(self.yaml), ch=ch, verbose=verbose)  # model, savelist
         self.stride = torch.Tensor([1])  # no stride constraints
         self.names = {i: f"{i}" for i in range(self.yaml["nc"])}  # default names dict
-        self.info()
+        self.info(verbose=verbose)
 
     @staticmethod
     def reshape_outputs(model, nc):
@@ -1201,17 +1204,20 @@ class WorldModel(DetectionModel):
             profile (bool): If True, profile the computation time for each layer.
             txt_feats (torch.Tensor, optional): Text features to use instead of the cached `self.txt_feats`.
             augment (bool): Unused, accepted for API compatibility.
-            embed (list, optional): A list of layer indices to return embeddings from.
+            embed (list | int, optional): A list of layer indices to return embeddings from, or an int n to return the
+                first n Detect head input feature maps (finest first) after the predictions.
 
         Returns:
-            (torch.Tensor | tuple): Model output, or per-image embedding vectors if `embed` is given.
+            (torch.Tensor | tuple): Model output, per-image embedding vectors if `embed` is a list, or the outputs
+                followed by n feature maps if `embed` is an int.
         """
         txt_feats = (self.txt_feats if txt_feats is None else txt_feats).type_as(x)
         if txt_feats.shape[0] != x.shape[0] or self.model[-1].export:
             txt_feats = txt_feats.expand(x.shape[0], -1, -1)
         ori_txt_feats = txt_feats.clone()
         y, dt, embeddings = [], [], []  # outputs
-        embed = frozenset(range(len(self.model))[i] for i in embed) if embed else {-1}
+        n = embed if isinstance(embed, int) else 0
+        embed = frozenset(range(len(self.model))[i] for i in embed) if embed and not n else {-1}
         max_idx = max(embed)
         for m in self.model:
             if m.f != -1:  # if not from previous layer
@@ -1232,7 +1238,7 @@ class WorldModel(DetectionModel):
                 embeddings.append(torch.nn.functional.adaptive_avg_pool2d(x, (1, 1)).squeeze(-1).squeeze(-1))  # flatten
                 if m.i == max_idx:
                     return torch.unbind(torch.cat(embeddings, 1), dim=0)
-        return x
+        return (*(x if isinstance(x, tuple) else (x,)), *(y[j] for j in m.f[:n])) if n else x
 
     def loss(self, batch, preds=None):
         """Compute loss.
@@ -1460,17 +1466,19 @@ class YOLOEModel(DetectionModel):
             profile (bool): If True, profile the computation time for each layer.
             tpe (torch.Tensor, optional): Text prompt embeddings.
             augment (bool): Unused, accepted for API compatibility.
-            embed (list, optional): A list of layer indices to return embeddings from.
+            embed (list | int, optional): A list of layer indices to return embeddings from, or an int n to return the
+                first n Detect head input feature maps (finest first) after the predictions.
             vpe (torch.Tensor, optional): Visual prompt embeddings.
             return_vpe (bool): If True, return visual prompt embeddings.
 
         Returns:
-            (torch.Tensor | tuple): Model output, visual prompt embeddings if `return_vpe`, or per-image embedding
-                vectors if `embed` is given.
+            (torch.Tensor | tuple): Model output, visual prompt embeddings if `return_vpe`, per-image embedding vectors
+                if `embed` is a list, or the outputs followed by n feature maps if `embed` is an int.
         """
         y, dt, embeddings = [], [], []  # outputs
         b = x.shape[0]
-        embed = frozenset(range(len(self.model))[i] for i in embed) if embed else {-1}
+        n = embed if isinstance(embed, int) else 0
+        embed = frozenset(range(len(self.model))[i] for i in embed) if embed and not n else {-1}
         max_idx = max(embed)
         for m in self.model:
             if m.f != -1:  # if not from previous layer
@@ -1494,7 +1502,7 @@ class YOLOEModel(DetectionModel):
                 embeddings.append(torch.nn.functional.adaptive_avg_pool2d(x, (1, 1)).squeeze(-1).squeeze(-1))  # flatten
                 if m.i == max_idx:
                     return torch.unbind(torch.cat(embeddings, 1), dim=0)
-        return x
+        return (*(x if isinstance(x, tuple) else (x,)), *(y[j] for j in m.f[:n])) if n else x
 
     def loss(self, batch, preds=None):
         """Compute loss.
@@ -2001,6 +2009,12 @@ def torch_safe_load(weight, safe_only=None):
     return ckpt, file
 
 
+def _checkpoint_max_det(weights, model):
+    """Prefer the latest training limit and preserve it across module transfers without training arguments."""
+    args = weights.get("train_args", {}) if isinstance(weights, dict) else {}
+    return args.get("max_det", getattr(model, "ckpt_max_det", None))
+
+
 def load_checkpoint(weight, device=None, inplace=True, fuse=False):
     """Load single model weights.
 
@@ -2017,6 +2031,10 @@ def load_checkpoint(weight, device=None, inplace=True, fuse=False):
     if str(weight).lower().startswith(REMOTE_FILE_PREFIXES):
         weight = check_file(weight, download_dir=SETTINGS["weights_dir"])
     ckpt, weight = torch_safe_load(weight)  # load ckpt
+    if isinstance(ckpt, dict) and ckpt.get("format") == "yolo26-ocr-v1":
+        from ultralytics.models.yolo.ocr import OCRModel
+
+        return OCRModel(ckpt, str(weight), device=device), {}
     args = {**DEFAULT_CFG_DICT, **(ckpt.get("train_args", {}))}  # combine model and default args, preferring model args
     candidate = ckpt.get("ema") or ckpt.get("model")
     if not isinstance(candidate, torch.nn.Module):
@@ -2035,6 +2053,7 @@ def load_checkpoint(weight, device=None, inplace=True, fuse=False):
 
     # Model compatibility updates
     model.args = args  # attach args to model
+    model.ckpt_max_det = _checkpoint_max_det(ckpt, model)  # prediction mutates the head limit
     model.pt_path = str(weight)  # attach *.pt file path to model as string (avoids WindowsPath pickle issues)
     model.task = getattr(model, "task", guess_model_task(model))
     if not hasattr(model, "stride"):
@@ -2252,7 +2271,7 @@ def parse_model(d, ch, verbose=True):
             for block in m_ if n > 1 else [m_]:
                 block.cv1.act = Conv.default_act
         t = str(m)[8:-2].replace("__main__.", "")  # module type
-        m_.np = sum(x.numel() for x in m_.parameters())  # number params
+        m_.np = get_num_params(m_)
         m_.i, m_.f, m_.type = i, f, t  # attach index, 'from' index, type
         if verbose:
             LOGGER.info(f"{i:>3}{f!s:>20}{n_:>3}{m_.np:10.0f}  {t:<45}{args!s:<30}")  # print
@@ -2379,6 +2398,8 @@ def guess_model_task(model):
             return "obb"
         elif "-depth" in model.stem or "depth" in model.parts:
             return "depth"
+        elif "-ocr" in model.stem:
+            return "ocr"
         elif "detect" in model.parts:
             return "detect"
 

@@ -23,7 +23,7 @@ keywords: Ultralytics Platform, deployment, endpoints, YOLO, production, scaling
 4. Click **Deploy** in the region row you want to use
 5. In the dialog, review the CPU, memory, pricing, and deployment name, then click **Create Deployment**
 
-The suggested name combines the model name and region city (for example `yolo26n-iowa`) and can be edited before deployment. The model must have weights, or the tab shows an empty state instead of the region table.
+The suggested name combines the model name and region city (for example `yolo26n-iowa`) and can be edited before deployment. The model must have weights, or the tab shows an empty state instead of the region table. [OCR models](inference.md#ocr-models) have no `Deploy` tab.
 
 ### From the Deployments Tab
 
@@ -166,7 +166,7 @@ The `New Deployment` dialog lets you select a model, region, resources, and depl
 
 ![Ultralytics Platform New Deployment Dialog Fixed Resource Defaults](https://cdn.ul.run/i/d54c42dd60d8d6b725a3b4368a489c44.avif)<!-- screenshot -->
 
-Choose the CPU and memory size in the resources controls and review the displayed pricing before creating the deployment. CPU options are 1, 2, 4, 6, or 8 vCPU and memory options are 2 to 32 GiB; larger memory sizes need more vCPU (for example, 16 GiB requires at least 4 vCPU), and the dialog explains any invalid combination. The default size (1 vCPU, 2 GiB) is free and scales to zero when idle. Custom sizes keep one warm instance and are charged at the displayed regional hourly rate from readiness until you stop the endpoint, including idle time. Creating, starting, or resizing to a custom size requires available credits, and custom-size endpoints are stopped automatically when the workspace runs out of credits. [Agents](../agents.md#choose-where-to-run) reuses this dialog when you select **New deployment…**.
+Dedicated hosted endpoints run on CPU only (GPU inference is not selectable on hosted endpoints). Choose the CPU and memory size in the resources controls and review the displayed pricing before creating the deployment. CPU options are 1, 2, 4, 6, or 8 vCPU and memory options are 2 to 32 GiB; larger memory sizes need more vCPU (for example, 16 GiB requires at least 4 vCPU), and the dialog explains any invalid combination. The default size (1 vCPU, 2 GiB) is free and scales to zero when idle. Custom sizes keep one warm instance and are charged at the displayed regional hourly rate from readiness until you stop the endpoint, including idle time. Creating, starting, or resizing to a custom size requires available credits, and custom-size endpoints are stopped automatically when the workspace runs out of credits. [Agents](../agents.md#choose-where-to-run) reuses this dialog when you select **New deployment…**.
 
 ![Ultralytics Platform New Deployment Dialog Custom CPU Memory Pricing](https://cdn.ul.run/i/94fc9e76f51eb307d2ba62037131919b.avif)<!-- screenshot -->
 
@@ -209,7 +209,7 @@ Each deployment has its own page at `/{username}/deploy/{deployment}`, which sho
 The `Overview` tab shows the location map, the **Endpoint** card with the copyable endpoint URL, an **API
 documentation** link, and a health check, and a **Deployment Information** card with pricing, region, CPU, and memory.
 The `Logs` tab shows recent log entries with severity filtering (All / Errors). The `Predict` tab provides an inline
-predict panel for testing directly on the deployment; its **Docs** result tab has ready-to-use code examples in Python,
+predict panel for testing directly on the deployment; its **Code** view has ready-to-use code examples in Python,
 JavaScript, and cURL filled in with the endpoint URL and, for workspace owners, the bound API key (see
 [Monitoring](monitoring.md#code-examples)). The **Information** dialog lists the deployment's properties and lets you
 edit custom metadata.
@@ -399,14 +399,11 @@ capacity ceiling:
     formData.append("imgsz", "640");
 
     // Send image for inference
-    const response = await fetch(
-      "https://YOUR_DEPLOYMENT_URL.run.app/predict",
-      {
+    const response = await fetch("https://YOUR_DEPLOYMENT_URL.run.app/predict", {
         method: "POST",
         headers: { Authorization: "Bearer YOUR_API_KEY" },
         body: formData,
-      }
-    );
+    });
 
     const result = await response.json();
     console.log(result);

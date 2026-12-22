@@ -14,7 +14,7 @@ def torch2openvino(
     model: torch.nn.Module,
     im: torch.Tensor | list[torch.Tensor] | tuple[torch.Tensor, ...],
     output_dir: Path | str | None = None,
-    dynamic: bool = False,
+    dynamic: bool | list | tuple = False,
     quantize: int | str | None = None,
     calibration_dataset: Any | None = None,
     device: str | None = None,
@@ -45,7 +45,12 @@ def torch2openvino(
     # non-deterministic on NMS models and fails with "Graphs differed across invocations!". check_trace=False skips
     # the same check on our own trace.
     ts = torch.jit._trace.trace(model, im, strict=False, check_trace=False)
-    ov_model = ov.convert_model(ts, input=None if dynamic else input_shape, example_input=im)
+    ov_input = (
+        [ov.PartialShape(s) for s in dynamic]
+        if isinstance(dynamic, (list, tuple))
+        else (None if dynamic else input_shape)
+    )
+    ov_model = ov.convert_model(ts, input=ov_input, example_input=im)
     if quantize == 8:
         import nncf
 
@@ -57,7 +62,7 @@ def torch2openvino(
         ignored_scope = None
         # Keep the head decode float: one INT8 scale over boxes and scores, or over the exp of depth, clips it
         if head is not None:
-            ignored_scope = nncf.IgnoredScope(
+            ignored_scope = (getattr(nncf, "Scope", None) or nncf.IgnoredScope)(  # nncf>=3.5 renamed it to Scope
                 names=[
                     op.get_friendly_name()
                     for op in ov_model.get_ordered_ops()
@@ -84,8 +89,8 @@ def torch2openvino(
         )
 
     if output_dir is not None:
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_file = output_dir / "model.xml"
+        output_path = Path(output_dir)
+        output_file = output_path if output_path.suffix == ".xml" else output_path / "model.xml"
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         ov.save_model(ov_model, output_file, compress_to_fp16=quantize == 16)
     return ov_model

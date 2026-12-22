@@ -1,7 +1,8 @@
 ---
+title: "YOLO Inference in Rust with ONNX Runtime"
 comments: true
 description: Ultralytics Inference for Rust is a high-performance YOLO inference library and CLI built on ONNX Runtime, with GPU acceleration, tiled inference, scene text OCR, object tracking and no Python runtime.
-keywords: Ultralytics Inference, Rust, YOLO, ONNX Runtime, object detection, segmentation, semantic segmentation, depth estimation, classification, pose, OBB, OCR, object tracking, tiled inference, CUDA, TensorRT, CoreML, OpenVINO, edge AI, real-time inference
+keywords: Ultralytics Inference, Rust, YOLO, ONNX Runtime, object detection, segmentation, semantic segmentation, depth estimation, classification, pose, OBB, OCR, object tracking, Ultralytics Tracker, tiled inference, CUDA, TensorRT, CoreML, OpenVINO, edge AI, real-time inference
 ---
 
 # Ultralytics Inference for Rust
@@ -14,15 +15,13 @@ keywords: Ultralytics Inference, Rust, YOLO, ONNX Runtime, object detection, seg
     <a href="https://crates.io/crates/ultralytics-inference"><img src="https://img.shields.io/crates/msrv/ultralytics-inference?logo=rust&logoColor=white&color=CE422B" alt="Ultralytics Inference MSRV"></a>
 </div>
 
-[Ultralytics Inference](https://github.com/ultralytics/inference) is a high-performance [YOLO](https://www.ultralytics.com/yolo) inference library and command-line tool written in [Rust](https://rust-lang.org/). It runs exported [ONNX](../integrations/onnx.md) models through [ONNX Runtime](https://onnxruntime.ai/) to deliver fast, memory-safe predictions on images, videos, webcams, and streams, with no Python runtime required at inference time.
-
-The project ships as a single crate, `ultralytics-inference`, that you can use two ways: as a **CLI** for quick predictions and batch jobs, or as a **library** embedded directly in your Rust application. It supports every Ultralytics [task](../tasks/index.md) and a broad set of hardware backends through a uniform device interface. For browser inference, the same repository publishes the `@ultralytics/yolo` npm package; see its [setup guide](https://github.com/ultralytics/inference/tree/main/web).
+Run [YOLO models](https://www.ultralytics.com/yolo) in [Ultralytics Inference](https://github.com/ultralytics/inference) with [ONNX Runtime](https://onnxruntime.ai/) without installing Python. After [installation](#installation), use the [CLI](#cli-quickstart) to test a model or the [Rust library](#library-quickstart) to integrate it into an application. For browser inference, see the [WebAssembly package](https://github.com/ultralytics/inference/tree/main/web). See the [crate](https://crates.io/crates/ultralytics-inference) and [API reference](https://docs.rs/ultralytics-inference) for version-specific details.
 
 ## Why Rust inference?
 
 - **Native speed and a small footprint.** Compiles to a native binary with no interpreter, ideal for servers, containers, and [edge devices](https://www.ultralytics.com/glossary/edge-ai).
 - **Memory safety.** Rust's ownership model removes whole classes of runtime errors without a garbage collector.
-- **All YOLO tasks.** Detect, segment, semantic segmentation, depth estimation, classify, pose, and OBB from one API, plus scene text OCR, tiled inference for large images, and object tracking with the Ultralytics trackers.
+- **All YOLO tasks.** Detect, segment, semantic segmentation, depth estimation, classify, pose, and OBB from one API, plus [Ultralytics YOLO-OCR](#scene-text-ocr), tiled inference for large images, and object tracking with Ultralytics Tracker or six other trackers.
 - **Broad hardware support.** CPU plus CUDA, TensorRT, CoreML, OpenVINO, DirectML, ROCm, MIGraphX, and XNNPACK execution providers selected at build time, and native OpenVINO IR models.
 - **GPU-side preprocessing.** An optional fused CUDA kernel runs letterbox, normalize, and layout conversion on the GPU and hands the result to the model without leaving the device.
 - **Auto-download.** Known YOLO model names, the OCR models, and sample assets download automatically on first use.
@@ -34,7 +33,7 @@ The project ships as a single crate, `ultralytics-inference`, that you can use t
 
 ## Installation
 
-Rust 1.92 or newer is required. The [video](#cargo-features) feature additionally needs FFmpeg 6 to 9 installed on the system.
+Install [Rust](https://rust-lang.org/) 1.92 or newer to build from source. The [video](#cargo-features) feature additionally needs FFmpeg 6 to 9 installed on the system.
 
 === "CLI"
 
@@ -58,7 +57,7 @@ Rust 1.92 or newer is required. The [video](#cargo-features) feature additionall
     ```toml
     # Or add it manually to Cargo.toml
     [dependencies]
-    ultralytics-inference = "0.0.63"
+    ultralytics-inference = "0.0.71"
     ```
 
 ## CLI quickstart
@@ -94,7 +93,7 @@ ultralytics-inference predict --model yolo26n-obb.onnx --source aerial.jpg --til
 ultralytics-inference predict --ocr --source sign.jpg
 
 # Track objects in a video (track and video features)
-ultralytics-inference track --source video.mp4 --tracker tracktrack.yaml
+ultralytics-inference track --source video.mp4
 
 # Thicker lines, no confidences in labels
 ultralytics-inference predict --source image.jpg --line-width 4 --show-conf false
@@ -109,12 +108,12 @@ All `predict` flags:
 | `--source`, `-s`         | sample          | Image, directory, glob, video, webcam index, stream, or URL.                                                                                  |
 | `--conf`                 | `0.25`          | Confidence threshold; `track` defaults to `0.1`.                                                                                              |
 | `--iou`                  | `0.5`           | IoU threshold for non-maximum suppression.                                                                                                    |
-| `--max-det`              | `300`           | Maximum number of detections per image.                                                                                                       |
+| `--max-det`              | `1000`          | Maximum number of detections per image.                                                                                                       |
 | `--imgsz`                | model metadata  | Inference image size.                                                                                                                         |
 | `--rect [<BOOL>]`        | `true`          | Rectangular inference with minimal padding.                                                                                                   |
 | `--tile [<TILE>]`        | off             | Tile size for overlapping-window inference; a bare `--tile` uses `--imgsz`. See [tiled inference](#tiled-inference).                          |
 | `--tile-overlap`         | `0.2`           | Fraction of each tile shared with its neighbor.                                                                                               |
-| `--retina-masks`         | `false`         | Build segmentation masks at the original image size instead of the inference size.                                                            |
+| `--retina-masks`         | `true`          | Build segmentation masks at the original image size instead of the inference size.                                                            |
 | `--ocr [<RECOGNIZER>]`   | off             | Read the text in each box, oriented box, or mask with PaddleOCR PP-OCRv6 or with a named PP-OCRv5 language model. See [OCR](#scene-text-ocr). |
 | `--batch`                | `1`             | Batch size for inference.                                                                                                                     |
 | `--quantize`             | model precision | Inference precision: `8`, `16`, `32`, `int8`, `fp16`, `fp32`, `w8a8`, `w16a16`, `w32a32`, `w8a16`, or `w8a32`.                                |
@@ -396,15 +395,15 @@ Semantic segmentation (`-sem`), depth estimation (`-depth`), the `-text` scene t
 
 The `--source` argument (and the `Source` type in the library) accepts many input kinds, auto-detected from the string:
 
-| Source    | Example                         | Notes                         |
-| --------- | ------------------------------- | ----------------------------- |
-| Image     | `image.jpg`                     | Single file.                  |
-| Directory | `images/`                       | All images in the folder.     |
-| Glob      | `images/*.jpg`                  | Shell-style pattern.          |
-| Video     | `video.mp4`                     | Requires the `video` feature. |
-| Webcam    | `0`                             | Requires the `video` feature. |
-| Stream    | `rtsp://...`                    | Requires the `video` feature. |
-| URL       | `https://example.com/image.jpg` | Remote image download.        |
+| Source    | Example                         | Notes                                                                           |
+| --------- | ------------------------------- | ------------------------------------------------------------------------------- |
+| Image     | `image.jpg`                     | Single file.                                                                    |
+| Directory | `images/`                       | All images in the folder.                                                       |
+| Glob      | `images/*.jpg`                  | Shell-style pattern.                                                            |
+| Video     | `video.mp4`                     | Requires the `video` feature.                                                   |
+| Webcam    | `0`                             | Requires the `video` feature.                                                   |
+| Stream    | `rtsp://...`                    | RTSP(S), RTMP(S), UDP, RTP, or HTTP video stream. Requires the `video` feature. |
+| URL       | `https://example.com/image.jpg` | Remote image download.                                                          |
 
 ## Tiled inference
 
@@ -426,7 +425,7 @@ let results = model.predict("aerial.jpg")?;
 
 ## Scene text OCR
 
-YOLO26-Text detectors find words as oriented boxes, and `TextRecognizer` reads them with PaddleOCR PP-OCRv6, the same recognizer as the Python [OCR solution](../guides/ocr.md). Boxes of detection models and masks of segmentation models work too: a mask is read from the minimum-area rectangle around its outline and keeps the outline as its polygon. Each crop is turned upright, text the orientation classifier finds upside down is read again turned around, and the texts come back in reading order. The recognizer runs on the detector's device.
+In Rust, `TextRecognizer` pairs a YOLO26-Text detector with ONNX recognition to read words inside oriented boxes. Use `--ocr` to run both stages from the CLI. Boxes of detection models and masks of segmentation models work too: a mask is read from the minimum-area rectangle around its outline and keeps the outline as its polygon. Each crop is turned upright, text the orientation classifier finds upside down is read again turned around, and the texts come back in reading order. The recognizer runs on the detector's device. For the single unified Python model, see [Ultralytics YOLO-OCR](../guides/ocr.md).
 
 ```bash
 # Auto-downloads yolo26n-text.onnx and the PaddleOCR models
@@ -439,7 +438,7 @@ ultralytics-inference predict --ocr --model yolo26x-text.onnx --source sign.jpg 
 ultralytics-inference predict --ocr korean_PP-OCRv5_mobile_rec --source sign.jpg
 ```
 
-For other scripts, pass any PP-OCRv5 language model from the [OCR guide](../guides/ocr.md#read-other-scripts) to `--ocr` (or its `.onnx` file to `TextRecognizer::new` in place of `DEFAULT_RECOGNIZER`). These models download automatically.
+For other scripts in Rust, pass a PP-OCRv5 language model name to `--ocr` (or its `.onnx` file to `TextRecognizer::new` in place of `DEFAULT_RECOGNIZER`). These models download automatically.
 
 The library example loads the image with the `image` crate, so add it next to the package with `cargo add image`.
 
@@ -456,11 +455,15 @@ for text in ocr.read(&image, &result)? {
 }
 ```
 
-`predict --ocr` draws each text like the Python solution, and `--line-width`, `--show-labels`, and `--show-conf` apply to it too.
+`predict --ocr` draws each text on the annotated image, and `--line-width`, `--show-labels`, and `--show-conf` apply to it too.
 
 ## Object tracking
 
-With the `track` feature, the `track` command follows objects across the frames of a video or stream like the Python [track mode](../modes/track.md). It takes every `predict` flag plus `--tracker`, a tracker name (`botsort`, `bytetrack`, `ocsort`, `deepocsort`, `fasttrack`, or `tracktrack`, with or without `.yaml`) or a YAML file with the keys of the [Ultralytics tracker configs](https://github.com/ultralytics/ultralytics/tree/main/ultralytics/cfg/trackers). Like Python it defaults to `tracktrack.yaml` and `--conf 0.1`, and saves to `runs/<task>/track`. Detect, segment, pose, and OBB models can be tracked. `with_reid: True` downloads `yolo26n-reid.onnx` for `model: auto`, and `gmc_method` supports `sparseOptFlow` and `none`.
+With the `track` feature, the `track` command follows objects across the frames of a video or stream like the Python [track mode](../modes/track.md). It takes every `predict` flag plus `--tracker`, a tracker name (`ultralytics-tracker`, `botsort`, `bytetrack`, `ocsort`, `deepocsort`, `fasttrack`, or `tracktrack`, with or without `.yaml`) or a YAML configuration for one of those trackers. Like the Python package's [`yolo track` command](../modes/track.md#quick-start), the Rust CLI defaults to `ultralytics-tracker.yaml` from 0.0.69 (`tracktrack.yaml` before) and to `--conf 0.1`, and saves to `runs/<task>/track`. Detect, segment, pose, and OBB models can be tracked.
+
+[Ultralytics Tracker](../modes/track.md#ultralytics-tracker) ([paper](https://arxiv.org/abs/2612.14102)) matches objects by motion, and also by appearance (with `with_reid`, on by default) when the model was exported with [`embed=1`](../modes/export.md#feature-map-outputs) by `ultralytics>=8.4.234`: it then reads the detector's finest feature map, with no separate ReID model, on ONNX and OpenVINO IR models outside tiled inference. Track age (`max_age`) is in seconds: the CLI reads the video's frame rate, `YOLOModel::track` assumes 30 FPS, and a `Tracker` you create takes the rate through `Tracker::set_fps`. For the other trackers that match by appearance, `with_reid: True` downloads `yolo26n-reid.onnx` for `model: auto`. `gmc_method` supports `sparseOptFlow` and `none`.
+
+Since 0.0.71, Ultralytics Tracker can give a strong detection an ID on its first frame while weaker ones need repeated evidence, and on video `--conf` decides which boxes can start or show a track while weaker boxes on detection models still inform the tracker. On detection models that run NMS outside the graph, it can also give a recently seen track back the box that NMS removed, except in tiled inference. Release tests report the same track IDs and boxes as Python [track mode](../modes/track.md) on every frame of the tested YOLO26 exports, and the [Ultralytics Tracker benchmarks](https://www.ultralytics.com/tracker#benchmarks) show its accuracy.
 
 ```bash
 cargo install ultralytics-inference --features track,video
@@ -474,7 +477,7 @@ use ultralytics_inference::YOLOModel;
 
 let mut model = YOLOModel::load("yolo26n.onnx")?;
 for frame in ["frame1.jpg", "frame2.jpg"] {
-    let results = model.track(frame, "tracktrack.yaml")?;
+    let results = model.track(frame, "ultralytics-tracker.yaml")?;
     println!("{:?}", results[0].boxes.as_ref().and_then(|b| b.id()));
 }
 ```
@@ -505,7 +508,7 @@ cargo install ultralytics-inference --features cuda,tensorrt
 
 ### OpenVINO IR models
 
-With the `openvino-native` feature, `--model` also takes a native [OpenVINO](../integrations/openvino.md) export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task runs on `cpu`, `xpu`, and `npu`, and the library loads it with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install; the runtime is loaded when the first model opens. See the [OpenVINO guide](https://docs.rs/ultralytics-inference/latest/ultralytics_inference/openvino_guide/index.html) for setup.
+With the `openvino-native` feature, `--model` also takes a native [OpenVINO](../integrations/openvino.md) export, the `.xml` file or the folder from `yolo export format=openvino`, and runs it through the OpenVINO runtime instead of ONNX Runtime. Every task runs on `cpu`, `xpu`, and `npu`, and the library loads it with `YOLOModel::load("yolo26n_openvino_model")`. Building needs no OpenVINO install; the runtime is loaded when the first model opens. On `cpu` and `npu`, the compiled model is cached in a `.ov_cache` folder beside the `.xml` file (inside the export folder), when that folder is writable, so later loads skip compilation; `xpu` uses the GPU driver's own kernel cache. See the [OpenVINO guide](https://docs.rs/ultralytics-inference/latest/ultralytics_inference/openvino_guide/index.html) for setup.
 
 ```bash
 yolo export model=yolo26n.pt format=openvino # add quantize=16, quantize=8, dynamic=True, or batch=4
@@ -569,7 +572,7 @@ cargo install ultralytics-inference --features cuda,tensorrt
 
 ```toml
 [dependencies]
-ultralytics-inference = { version = "0.0.63", features = ["video"] }
+ultralytics-inference = { version = "0.0.71", features = ["video"] }
 ```
 
 ## Output and saving
@@ -598,7 +601,7 @@ let options = AnnotateOptions {
 let annotated = annotate_image_with_options(&image, &results[0], &options);
 ```
 
-Segmentation masks are built at the inference size; pass `--retina-masks` (or `InferenceConfig::with_retina_masks(true)`) to build them at the original image size, which is the Python default.
+Segmentation masks are built at the original image size, as in Python; pass `--retina-masks false` (or `InferenceConfig::with_retina_masks(false)`) to build them at the inference size, which uses less memory.
 
 ## FAQ
 
@@ -616,7 +619,7 @@ Export from the Python package, for example with the [ONNX integration](../integ
 
 ### Can it read text in images?
 
-Yes. `--ocr` reads scene text with a YOLO26-Text detector and PaddleOCR, like the Python [OCR solution](../guides/ocr.md), and also works on the boxes or masks of your own detect and segment models. See [scene text OCR](#scene-text-ocr).
+Yes. `--ocr` reads scene text in Rust using a YOLO26-Text detector and ONNX recognizer, and also works on the boxes or masks of your own detect and segment models. See [scene text OCR](#scene-text-ocr) (or [Ultralytics YOLO-OCR](../guides/ocr.md) for the single unified Python model).
 
 ### How do I find small objects in large images?
 
@@ -624,7 +627,7 @@ Use [tiled inference](#tiled-inference): `--tile 640` splits the image into over
 
 ### Is video supported?
 
-Yes, with the `video` feature enabled and FFmpeg 6 to 9 installed on the system. This covers video files, webcams, and RTSP/RTMP/HTTP streams.
+Yes, with the `video` feature enabled and FFmpeg 6 to 9 installed on the system. This covers video files, webcams, and RTSP, RTSPS, RTMP, RTMPS, UDP, RTP, and HTTP streams.
 
 ### What do the `annotate` and `visualize` features do?
 

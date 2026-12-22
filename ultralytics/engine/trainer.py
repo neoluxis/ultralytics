@@ -50,11 +50,12 @@ from ultralytics.utils.checks import check_amp, check_file, check_imgsz, check_m
 from ultralytics.utils.dist import ddp_cleanup, generate_ddp_command
 from ultralytics.utils.files import get_latest_run
 from ultralytics.utils.patches import override_configs
-from ultralytics.utils.plotting import plot_results
+from ultralytics.utils.plotting import _read_results_csv, plot_results
 from ultralytics.utils.torch_utils import (
     TORCH_1_11,
     TORCH_2_0,
     TORCH_2_4,
+    TORCH_2_5,
     TORCH_2_8,
     TORCH_2_13,
     EarlyStopping,
@@ -772,12 +773,10 @@ class BaseTrainer:
             self.accelerator.empty_cache()
 
     def read_results_csv(self):
-        """Read results.csv into a dictionary using polars."""
-        import polars as pl  # scope for faster 'import ultralytics'
-
+        """Read results.csv into a dictionary of training history by column."""
         try:
-            return pl.read_csv(self.csv.read_bytes(), infer_schema_length=None).to_dict(as_series=False)
-        except Exception:
+            return _read_results_csv(self.csv)
+        except (OSError, ValueError):
             return {}
 
     def _model_train(self):
@@ -871,20 +870,11 @@ class BaseTrainer:
         try:
             self.args.data = convert_ndjson_to_yolo_if_needed(self.args.data, self.args.fraction, split=self.args.split)
 
-            # Task-specific dataset checking
-            if self.args.task == "classify":
-                data = check_cls_dataset(self.args.data, split=self.args.split)
-            elif str(self.args.data).rsplit(".", 1)[-1] in {"yaml", "yml"} or self.args.task in {
-                "detect",
-                "segment",
-                "pose",
-                "obb",
-                "semantic",
-                "depth",
-            }:
-                data = check_det_dataset(self.args.data, split=self.args.split)
-                if "yaml_file" in data:
-                    self.args.data = data["yaml_file"]  # for validating 'yolo train data=url.zip' usage
+            data = (check_cls_dataset if self.args.task == "classify" else check_det_dataset)(
+                self.args.data, split=self.args.split
+            )
+            if "yaml_file" in data:
+                self.args.data = data["yaml_file"]  # for validating 'yolo train data=url.zip' usage
         except Exception as e:
             raise RuntimeError(emojis(f"Dataset '{clean_url(self.args.data)}' error ❌ {e}")) from e
         if self.args.single_cls:
@@ -1052,7 +1042,7 @@ class BaseTrainer:
 
     def plot_metrics(self):
         """Plot metrics from a CSV file."""
-        plot_results(file=self.csv, on_plot=self.on_plot)  # save results.png
+        plot_results(file=self.csv, on_plot=self.on_plot)
 
     def on_plot(self, name, data=None):
         """Register plots (e.g. to be consumed in callbacks)."""
@@ -1061,11 +1051,12 @@ class BaseTrainer:
 
     def final_eval(self):
         """Perform final evaluation and validation for the YOLO model."""
-        model = self.best if self.best.exists() else None
+        # last.pt holds the final weights when no epoch beat a resumed best_fitness or best.pt was never saved (save=False)
+        model = self.best if self.best.exists() else self.last if self.last.exists() else None
         with torch_distributed_zero_first(LOCAL_RANK):  # strip only on GPU 0; other GPUs should wait
             if RANK in {-1, 0}:
                 ckpt = strip_optimizer(self.last) if self.last.exists() else {}
-                if model:
+                if self.best.exists():
                     # update best.pt train_metrics from last.pt
                     strip_optimizer(self.best, updates={"train_results": ckpt.get("train_results")})
         if model:
@@ -1083,8 +1074,7 @@ class BaseTrainer:
         resume = self.args.resume
         if resume:
             try:
-                exists = isinstance(resume, (str, Path)) and Path(resume).exists()
-                last = Path(check_file(resume) if exists else get_latest_run())
+                last = Path(check_file(resume) if isinstance(resume, (str, Path)) else get_latest_run())
                 ckpt_args = load_checkpoint(last)[0].args
             except Exception as e:
                 raise FileNotFoundError(
@@ -1292,8 +1282,9 @@ class BaseTrainer:
                 g_.extend([{"params": p1, **x, "lr": lr * 3}, {"params": p2, **x}])
             g = g_
         # fused=True must go to the constructor: that is where Adam registers _step_supports_amp_scaling, which lets
-        # GradScaler pass found_inf to the kernel instead of reading it back on the host
-        fused = {"fused": True} if name in {"Adam", "AdamW"} and TORCH_2_0 and next(model.parameters()).is_cuda else {}
+        # GradScaler pass found_inf to the kernel instead of reading it back on the host. torch<2.5 fused kernels reject
+        # grads whose strides differ from the param on size-1 dims, e.g. channels_last (C, 1, k, k) conv weights
+        fused = {"fused": True} if name in {"Adam", "AdamW"} and TORCH_2_5 and next(model.parameters()).is_cuda else {}
         optimizer = (partial(MuSGD, muon=muon, sgd=sgd) if use_muon else getattr(optim, name))(params=g, **fused)
 
         LOGGER.info(
@@ -1310,7 +1301,7 @@ class MultiTrainer:
     many datasets (such as the RF100 collection) in a single call. The datasets are fine-tuned in series and the same
     base weights seed each run, so every run starts from an identical model. All output is grouped under one sweep
     directory (e.g. runs/detect/multitrain): each dataset gets its own run subdirectory, and the per-dataset and mean
-    metrics are written to multitrain_results.json (for post-processing) alongside a multitrain_results.png bar
+    metrics are written to multitrain_results.json (for post-processing) alongside a multitrain_results.svg bar
     chart. The base model object is left unchanged; each dataset's fine-tuned weights live in its own run directory.
 
     Attributes:

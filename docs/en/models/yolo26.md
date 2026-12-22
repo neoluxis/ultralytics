@@ -1,4 +1,5 @@
 ---
+title: "YOLO26 Models, Benchmarks and Usage Examples"
 comments: true
 description: Ultralytics YOLO26 is a real-time model family with optional NMS-free inference for detection, segmentation, depth, classification, pose and OBB.
 keywords: YOLO26, Ultralytics YOLO, object detection, end-to-end NMS-free, YOLOE-26, open-vocabulary detection, computer vision, MuSGD, semantic segmentation, depth estimation, edge AI, real-time inference
@@ -6,15 +7,36 @@ keywords: YOLO26, Ultralytics YOLO, object detection, end-to-end NMS-free, YOLOE
 
 # Ultralytics YOLO26
 
+Start with `yolo26n.pt` for detection. [Choose weights by task](#supported-tasks-and-modes), [compare benchmarks](#performance-metrics), or [try open-vocabulary detection](yoloe.md).
+
 ## Overview
 
 [Ultralytics](https://www.ultralytics.com) YOLO26 is a unified family of real-time vision models described in the [Ultralytics YOLO26 paper](https://arxiv.org/abs/2606.03748). It introduces native [end-to-end inference](../guides/end2end-detection.md), a lighter detection head, an updated training recipe, and task-specific heads for detection, segmentation, classification, pose estimation, and oriented detection.
 
-Across its five detection scales, YOLO26 reaches **40.9-57.5 mAP on COCO** with NMS, and **40.1-56.9 mAP** with NMS-free inference at **1.7-11.8 ms T4 TensorRT latency**. The paper also reports **up to 43% faster CPU ONNX inference** for YOLO26n compared with YOLO11n on an Intel Xeon CPU @ 2.00 GHz.
+On RTX PRO 6000, YOLO26 reaches **40.9–57.5 COCO mAP** at **0.447–1.859 ms** with the default head (excluding NMS) and **40.1–56.9 mAP** at **0.511–1.937 ms** with the NMS-free head. YOLO26n has **37% lower CPU latency** than YOLO11n on 8 EPYC 9655 cores.
 
 See the [unreleased YOLO27 preview](yolo27.md) for planned architecture, tasks, and preliminary benchmarks.
 
-![Ultralytics YOLO26 Comparison Plots](https://cdn.ul.run/i/1b042c1a3e984e8d2eb58c2af3c53965.avif)
+!!! example "Quickstart"
+
+    === "Python"
+
+        ```python
+        from ultralytics import YOLO
+
+        model = YOLO("yolo26n.pt")  # load a pretrained YOLO26n model
+        results = model("https://ultralytics.com/images/bus.jpg")  # run inference
+        ```
+
+    === "CLI"
+
+        ```bash
+        yolo predict model=yolo26n.pt source=https://ultralytics.com/images/bus.jpg
+        ```
+
+![YOLO26 accuracy vs CPU latency on AMD EPYC 9655](https://raw.githubusercontent.com/ultralytics/assets/58d157eb23a8b0e12a5935a401e595f64be84f84/yolo/performance-cpu.png)
+
+![YOLO26 accuracy vs GPU latency on NVIDIA RTX PRO 6000](https://raw.githubusercontent.com/ultralytics/assets/58d157eb23a8b0e12a5935a401e595f64be84f84/docs/Ultralytics-YOLO26-Benchmark.jpg)
 
 <p align="center">
   <br>
@@ -26,23 +48,6 @@ See the [unreleased YOLO27 preview](yolo27.md) for planned architecture, tasks, 
   <br>
   <strong>Watch:</strong> How to Train a YOLO26 model on Your Custom Dataset in <a href="https://colab.research.google.com/github/ultralytics/ultralytics/blob/main/examples/tutorial.ipynb" target="_blank">Google Colab</a>.
 </p>
-
-!!! example "Quickstart"
-
-    === "Python"
-
-        ```python
-        from ultralytics import YOLO
-
-        model = YOLO("yolo26n.pt")  # load a pretrained YOLO26n model
-        results = model("path/to/bus.jpg")  # run inference
-        ```
-
-    === "CLI"
-
-        ```bash
-        yolo predict model=yolo26n.pt source=path/to/bus.jpg
-        ```
 
 !!! tip "Try on Ultralytics Platform"
 
@@ -85,7 +90,7 @@ Together, these updates improve the accuracy-latency tradeoff across model scale
 - **Refined OBB Decoding**
   Introduces a specialized angle loss to improve detection accuracy for square-shaped objects and optimizes OBB decoding to resolve boundary discontinuity issues. The paper reports up to +3.4 mAP over YOLO11 on DOTA-v1.0 oriented detection.
 
-![Ultralytics YOLO26 End-to-End Comparison Plots](https://cdn.ul.run/i/93c237f74ef9032861f5c821943a2f7b.avif)
+![COCO mAP versus GPU latency for NMS-free detectors](https://raw.githubusercontent.com/ultralytics/assets/58d157eb23a8b0e12a5935a401e595f64be84f84/docs/Ultralytics-YOLO26-Benchmark-E2E.jpg)
 
 ## Supported Tasks and Modes
 
@@ -101,7 +106,7 @@ YOLO26 supports the standard Ultralytics task set across five model scales:
 | YOLO26-pose  | `yolo26n-pose.pt` `yolo26s-pose.pt` `yolo26m-pose.pt` `yolo26l-pose.pt` `yolo26x-pose.pt`      | [Pose/Keypoints](../tasks/pose.md)            | ✅       | ✅         | ✅        | ✅     |
 | YOLO26-obb   | `yolo26n-obb.pt` `yolo26s-obb.pt` `yolo26m-obb.pt` `yolo26l-obb.pt` `yolo26x-obb.pt`           | [Oriented Detection](../tasks/obb.md)         | ✅       | ✅         | ✅        | ✅     |
 
-This unified framework covers real-time detection, instance segmentation, semantic segmentation, monocular depth estimation, classification, pose estimation, and oriented object detection with training, validation, inference, and export support.
+This unified framework covers real-time detection, instance segmentation, semantic segmentation, monocular depth estimation, classification, pose estimation, and oriented object detection with training, validation, inference, and export support. To read text in photos and documents, use the [YOLO26-OCR models](../guides/ocr.md), which support inference and export only.
 
 !!! note "Architecture-only variants"
 
@@ -109,7 +114,7 @@ This unified framework covers real-time detection, instance segmentation, semant
 
 ## Performance Metrics
 
-<canvas id="modelComparisonChart" width="1024" height="400" active-models='["YOLO26"]'></canvas>
+<benchmark-chart models="YOLO26"></benchmark-chart>
 
 !!! tip "Performance"
 
@@ -155,7 +160,11 @@ This unified framework covers real-time detection, instance segmentation, semant
 
         --8<-- "docs/macros/yolo-obb-perf.md"
 
-_Params and FLOPs values are for the fused model after Conv/BatchNorm folding and removal of the unused detection branch. [Speed measurements](https://www.ultralytics.com/benchmarks) select the NMS-free head with `nms=False`. Pretrained checkpoints retain the full training architecture and may show higher counts._
+Latency is the average time per image. The ± value shows how much it varies between runs (one standard deviation, 1σ). We timed one image at a time after warmup, excluding preprocessing and external postprocessing such as NMS. CPU tests use ONNX Runtime 1.32 FP32 on eight AMD EPYC 9655 cores. GPU tests use TensorRT 11.5 FP16 on an NVIDIA RTX PRO 6000. Each static input shape uses 30 warmup runs followed by 100 CPU or 1,500 GPU runs. We discard outliers beyond two standard deviations over five CPU or three GPU passes. The software stack uses Ultralytics 8.4.244, Python 3.14.10, PyTorch 2.16, CUDA 13.5 and ONNX 1.21.
+
+The OBB scores use the 458 original DOTAv1 validation images at 1024 px with default NMS. These scores are not directly comparable to multiscale test results.
+
+_Params and FLOPs values are for the fused model after Conv/BatchNorm folding and removal of the unused detection branch. Latency uses the default head unless marked NMS-free (`nms=False`). Pretrained checkpoints retain the full training architecture and may show higher counts._
 
 ## Usage Examples
 
@@ -176,7 +185,7 @@ The example below trains a YOLO26 [Detect](../tasks/detect.md) model for [object
         model = YOLO("yolo26n.pt")
 
         # Run inference with the YOLO26n model on the 'bus.jpg' image
-        results = model("path/to/bus.jpg")
+        results = model("https://ultralytics.com/images/bus.jpg")
 
         # Train the model on the COCO8 example dataset for 100 epochs
         results = model.train(data="coco8.yaml", epochs=100, imgsz=640)
@@ -188,7 +197,7 @@ The example below trains a YOLO26 [Detect](../tasks/detect.md) model for [object
 
         ```bash
         # Load a COCO-pretrained YOLO26n model and run inference on the 'bus.jpg' image
-        yolo predict model=yolo26n.pt source=path/to/bus.jpg
+        yolo predict model=yolo26n.pt source=https://ultralytics.com/images/bus.jpg
 
         # Load a COCO-pretrained YOLO26n model and train it on the COCO8 example dataset for 100 epochs
         yolo train model=yolo26n.pt data=coco8.yaml epochs=100 imgsz=640
@@ -268,6 +277,10 @@ YOLO26 code, models, and documentation are available in the [Ultralytics GitHub 
 
 ## FAQ
 
+### Which YOLO26 weights should I use for segmentation?
+
+Load `yolo26n-seg.pt` for [instance segmentation](../tasks/segment.md). The detection checkpoint `yolo26n.pt` returns boxes. See [supported tasks and modes](#supported-tasks-and-modes) for other sizes.
+
 ### What are the key improvements in YOLO26?
 
 - **DFL-free regression**: Simplifies the detection head and export path
@@ -297,7 +310,7 @@ YOLO26 improves deployment efficiency with:
 - Optional native end-to-end inference without NMS (`nms=False`)
 - DFL-free regression and a lighter detection head
 - Fused-model export that removes training-only auxiliary components
-- Up to 43% faster CPU ONNX inference for YOLO26n versus YOLO11n on an Intel Xeon CPU @ 2.00 GHz
+- 37% lower CPU latency for YOLO26n than YOLO11n on AMD EPYC 9655
 - Flexible export formats including TensorRT, ONNX, CoreML, LiteRT, and OpenVINO
 
 ### How do I get started with YOLO26?

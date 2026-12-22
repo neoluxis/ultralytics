@@ -1,5 +1,5 @@
 ---
-title: Object Detection Datasets for YOLO
+title: "YOLO Object Detection Dataset Format"
 comments: true
 description: Learn the Ultralytics YOLO and NDJSON object detection dataset formats, browse supported datasets such as COCO and VisDrone, and convert COCO labels to YOLO.
 keywords: Ultralytics, YOLO, object detection datasets, dataset formats, COCO, dataset conversion, training datasets
@@ -7,7 +7,7 @@ keywords: Ultralytics, YOLO, object detection datasets, dataset formats, COCO, d
 
 # Object Detection Datasets Overview
 
-Training a robust and accurate [object detection](https://www.ultralytics.com/glossary/object-detection) model requires a comprehensive dataset. This guide introduces various formats of datasets that are compatible with the Ultralytics YOLO model and provides insights into their structure, usage, and how to convert between different formats.
+For [object detection](../../tasks/detect.md), store one row per object in a text file. Each row has a zero-based class ID followed by normalized box center coordinates, width, and height. Start with the [YOLO format](#ultralytics-yolo-format) or [convert COCO annotations](#port-or-convert-label-formats).
 
 ## Supported Dataset Formats
 
@@ -32,7 +32,7 @@ Each of `train`, `val`, and `test` accepts a directory, an image file, a list of
         train: train.txt # a directory, an image, a list e.g. [images/a, images/b], or a *.txt file
         val: val.txt
         names:
-          0: person
+            0: person
         ```
 
     === "train.txt"
@@ -147,8 +147,8 @@ An NDJSON dataset file contains:
             "split": "train",
             "annotations": {
                 "segments": [
-                    [0, 0.681, 0.485, 0.670, 0.487, 0.676, 0.487, 0.688, 0.515],
-                    [1, 0.422, 0.315, 0.438, 0.330, 0.445, 0.328, 0.450, 0.320]
+                    [0, 0.681, 0.485, 0.67, 0.487, 0.676, 0.487, 0.688, 0.515],
+                    [1, 0.422, 0.315, 0.438, 0.33, 0.445, 0.328, 0.45, 0.32]
                 ]
             }
         }
@@ -191,7 +191,7 @@ An NDJSON dataset file contains:
             "split": "train",
             "annotations": {
                 "obb": [
-                    [0, 0.480, 0.352, 0.568, 0.356, 0.572, 0.400, 0.484, 0.396],
+                    [0, 0.48, 0.352, 0.568, 0.356, 0.572, 0.4, 0.484, 0.396],
                     [1, 0.711, 0.274, 0.759, 0.278, 0.755, 0.322, 0.707, 0.318]
                 ]
             }
@@ -352,7 +352,7 @@ You can convert labels from the popular [COCO dataset](coco.md) format to the YO
 
 This conversion tool can be used to convert the COCO dataset or any dataset in the COCO format to the Ultralytics YOLO format. The process transforms the JSON-based COCO annotations into the simpler text-based YOLO format, making it compatible with [Ultralytics YOLO models](../../models/yolo26.md). For the full workflow — including class ID mapping, directory layout, and segmentation or pose annotations — see [Convert COCO Annotations to YOLO](../../guides/coco-to-yolo.md).
 
-Remember to double-check if the dataset you want to use is compatible with your model and follows the necessary format conventions. Properly formatted datasets are crucial for training successful object detection models.
+Remember to double-check if the dataset you want to use is compatible with your model and follows the necessary format conventions. Properly formatted datasets are crucial for training successful [object detection](https://www.ultralytics.com/glossary/object-detection) models.
 
 ## What's Next
 
@@ -420,3 +420,7 @@ To start training a YOLO26 model, ensure your dataset is formatted correctly and
 ### Where can I find practical examples of using Ultralytics YOLO for object detection?
 
 Ultralytics provides many examples and practical guides for using YOLO in diverse applications. Visit the [Ultralytics Blog](https://www.ultralytics.com/blog) for case studies, detailed tutorials, and community stories covering object detection, segmentation, and more. For specific examples, check the [Predict mode](../../modes/predict.md) page in the documentation.
+
+### Can I use these detection datasets in a commercial product?
+
+Commercial use depends on the dataset. Check the dataset's documentation and the original source for applicable terms. If the terms are unclear, ask the dataset provider before commercial use. The dataset's terms are separate from the license of the Ultralytics YOLO models you train on it, which are AGPL-3.0 by default. If you use those models in a project you keep closed-source, you need an Ultralytics Enterprise License. This applies unless you hold rights to use Ultralytics YOLO under a separate agreement with Ultralytics or one of its authorized licensees. The AGPL-3.0 route means open-sourcing your entire project under AGPL-3.0. The [license checker for detection models](https://www.ultralytics.com/license#license-qualification-survey) recommends a license for your use case in a few questions.

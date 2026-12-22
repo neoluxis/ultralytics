@@ -48,6 +48,8 @@ The inspiration to build this extension came from the Ultralytics Community. Que
 
 To share which tools you use for developing code, vote in the Discourse [community poll](https://community.ultralytics.com/t/what-do-you-use-to-write-code/89/1).
 
+Using an AI assistant in VS Code? [Agent Skills](agent-skills.md) can help it adapt a snippet to your own dataset. To let it inspect training runs in your Platform account, [configure the Ultralytics MCP server in VS Code](../platform/mcp.md#other-apps).
+
 ## Installing the Extension
 
 !!! note
@@ -183,7 +185,7 @@ There are over 100 keyword arguments for all the various Ultralytics [tasks](../
 
 !!! example
 
-    To insert the [predict](../modes/predict.md) method, including all [inference arguments](../modes/predict.md#inference-arguments), use `ultra.kwargs-predict`, which will insert the following code (including comments).
+    To insert the [predict](../modes/predict.md) method, including all [inference arguments](../modes/predict.md#inference-arguments), use `ultra.kwargs-predict`, which inserts the following code with comments. Set `src` to an image or video path first, for example `src = ASSETS / "bus.jpg"` with the imports above.
 
     ```python
     model.predict(
@@ -205,7 +207,7 @@ There are over 100 keyword arguments for all the various Ultralytics [tasks](../
         save_txt=False,  # (bool) save results as .txt file
         save_conf=False,  # (bool) save results with confidence scores
         save_crop=False,  # (bool) save cropped images with results
-        stream=False,  # (bool) for processing long videos or numerous images with reduced memory usage by returning a generator
+        stream=False,  # (bool) set True to yield one result at a time for long videos or large image sets
         verbose=True,  # (bool) enable/disable verbose inference logging in the terminal
     )
     ```

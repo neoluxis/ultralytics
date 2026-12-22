@@ -14,7 +14,7 @@ from ultralytics.models import yolo
 from ultralytics.nn.tasks import ClassificationModel
 from ultralytics.utils import DEFAULT_CFG, RANK
 from ultralytics.utils.plotting import plot_images
-from ultralytics.utils.torch_utils import is_parallel, torch_distributed_zero_first
+from ultralytics.utils.torch_utils import BLOCKING_TRANSFER_DEVICES, is_parallel, torch_distributed_zero_first
 
 
 class ClassificationTrainer(BaseTrainer):
@@ -147,9 +147,10 @@ class ClassificationTrainer(BaseTrainer):
                 f"See https://docs.ultralytics.com/datasets/classify for cls dataset format."
             )
 
-        drop_last = self.args.compile and mode == "train"
+        shuffle = mode == "train"
+        drop_last = self.args.compile and shuffle
         loader = build_dataloader(
-            dataset, batch_size, self.args.workers, rank=rank, drop_last=drop_last, device=self.device
+            dataset, batch_size, self.args.workers, shuffle=shuffle, rank=rank, drop_last=drop_last, device=self.device
         )
         # Attach inference transforms
         if mode != "train":
@@ -161,8 +162,8 @@ class ClassificationTrainer(BaseTrainer):
 
     def preprocess_batch(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """Preprocess a batch of images and classes."""
-        batch["img"] = batch["img"].to(self.device, non_blocking=self.device.type not in {"cpu", "mps"})
-        batch["cls"] = batch["cls"].to(self.device, non_blocking=self.device.type not in {"cpu", "mps"})
+        batch["img"] = batch["img"].to(self.device, non_blocking=self.device.type not in BLOCKING_TRANSFER_DEVICES)
+        batch["cls"] = batch["cls"].to(self.device, non_blocking=self.device.type not in BLOCKING_TRANSFER_DEVICES)
         return batch
 
     def progress_string(self) -> str:

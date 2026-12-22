@@ -7,9 +7,27 @@ keywords: Ultralytics, YOLO, tutorials, guides, object detection, deep learning,
 
 # Comprehensive Tutorials for Ultralytics YOLO
 
-Ultralytics YOLO guides cover every stage of a vision AI project, from training and prediction to deployment. Built on [PyTorch](https://www.ultralytics.com/glossary/pytorch), YOLO combines speed and [accuracy](https://www.ultralytics.com/glossary/accuracy) for real-time [object detection](https://www.ultralytics.com/glossary/object-detection) and other vision tasks.
+Browse the [full guide list](#guides), [run an example notebook](https://github.com/ultralytics/notebooks), or [follow a guided course](https://academy.ultralytics.com/courses).
 
-Whether you're a beginner or an expert in [deep learning](https://www.ultralytics.com/glossary/deep-learning-dl), these tutorials offer practical guidance on implementing and optimizing YOLO for your [computer vision](https://www.ultralytics.com/glossary/computer-vision-cv) projects.
+<div class="grid cards" markdown>
+
+- [Install YOLO](../quickstart.md)
+
+    Set up Python and run your first prediction.
+
+- [Prepare labels](../datasets/index.md)
+
+    Match annotations to your model’s task.
+
+- [Train a model](../modes/train.md)
+
+    Fine-tune weights and review validation results.
+
+- [Troubleshoot a run](yolo-common-issues.md)
+
+    Diagnose installation, training, and inference errors.
+
+</div>
 
 <p align="center">
   <br>
@@ -51,8 +69,8 @@ Guides are grouped by project stage — from environment setup and data preparat
 - [YOLO26 Training Recipe](yolo26-training-recipe.md): Full documentation of the hyperparameters, augmentation pipelines, and optimizer settings used to train the official YOLO26 base checkpoints on COCO, with practical fine-tuning guidance.
 - [Hyperparameter Tuning](hyperparameter-tuning.md): Discover how to optimize your YOLO models by fine-tuning hyperparameters using the Tuner class and genetic evolution algorithms.
 - [Knowledge Distillation](knowledge-distillation.md): Learn how to improve model performance by transferring knowledge from a larger teacher model to a smaller student model using feature-based distillation.
-- [K-Fold Cross Validation](kfold-cross-validation.md): Learn how to improve model generalization using the K-Fold [cross-validation](https://www.ultralytics.com/glossary/cross-validation) technique.
-- [Customizing Trainer](custom-trainer.md): Learn how to subclass the YOLO trainer to log custom metrics, add class-weighted loss, customize model saving, freeze/unfreeze the backbone, and set per-layer learning rates.
+- [K-Fold Cross Validation](kfold-cross-validation.md): Learn how to estimate how well a model generalizes using the K-Fold [cross-validation](https://www.ultralytics.com/glossary/cross-validation) technique.
+- [Customizing Trainer](custom-trainer.md): Learn how to subclass the YOLO trainer to log custom metrics, set class weights, customize model saving, unfreeze the backbone, set per-layer learning rates, sync BatchNorm, and clip gradients.
 - [Model YAML Configuration Guide](model-yaml-config.md): A deep dive into Ultralytics model architecture definitions. Explore the YAML format, understand the module resolution system, and learn how to integrate custom modules.
 
 ### Evaluate & troubleshoot
@@ -86,7 +104,7 @@ To get started, please read our [Contributing Guide](../help/contributing.md) fo
 
 ### How do I train a custom object detection model using Ultralytics YOLO?
 
-Training a custom object detection model with Ultralytics YOLO is straightforward. Start by preparing your dataset in the [correct format](../datasets/detect/index.md) and installing the Ultralytics package. Use the following code to initiate training:
+Training a custom [object detection](https://www.ultralytics.com/glossary/object-detection) model with Ultralytics YOLO is straightforward. Start by preparing your dataset in the [correct format](../datasets/detect/index.md) and installing the Ultralytics package. Use the following code to initiate training:
 
 !!! example
 

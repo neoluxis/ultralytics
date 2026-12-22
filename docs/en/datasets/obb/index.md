@@ -1,5 +1,5 @@
 ---
-title: OBB Dataset Formats for YOLO
+title: "YOLO Oriented Bounding Box Dataset Format"
 comments: true
 description: Learn the YOLO OBB label format, dataset YAML setup, DOTA-to-YOLO conversion, and supported oriented bounding box datasets such as DOTA for Ultralytics YOLO.
 keywords: Oriented Bounding Box, OBB Datasets, YOLO, Ultralytics, Object Detection, Dataset Formats
@@ -7,7 +7,7 @@ keywords: Oriented Bounding Box, OBB Datasets, YOLO, Ultralytics, Object Detecti
 
 # Oriented Bounding Box (OBB) Datasets Overview
 
-Training a precise [object detection](https://www.ultralytics.com/glossary/object-detection) model with [oriented bounding boxes (OBB)](https://academy.ultralytics.com/courses/beyond-detection/oriented-bounding-boxes) requires a thorough dataset. This guide explains the various OBB dataset formats compatible with Ultralytics YOLO models, offering insights into their structure, application, and methods for format conversions.
+For [oriented detection](../../tasks/obb.md), label each object with a class ID and the four corners of its rotated box. See the [normalized coordinates](#yolo-obb-format) or [convert DOTA annotations](#convert-label-formats). The [Academy lesson on oriented boxes](https://academy.ultralytics.com/courses/beyond-detection/oriented-bounding-boxes) shows when rotation matters.
 
 ## Supported OBB Dataset Formats
 
@@ -50,7 +50,7 @@ Each of `train`, `val`, and `test` accepts a directory, an image file, a list of
         train: train.txt # a directory, an image, a list e.g. [images/a, images/b], or a *.txt file
         val: val.txt
         names:
-          0: plane
+            0: plane
         ```
 
     === "train.txt"
@@ -121,7 +121,7 @@ Transitioning labels from the DOTA dataset format to the YOLO OBB format can be 
 
 This conversion makes DOTA-format datasets compatible with the [Ultralytics YOLO](../../models/yolo26.md) OBB format.
 
-Validate that the converted dataset follows the YOLO OBB format conventions before training; a correctly structured dataset is essential for training accurate object detection models with oriented bounding boxes.
+Validate that the converted dataset follows the YOLO OBB format conventions before training; a correctly structured dataset is essential for training accurate [object detection](https://www.ultralytics.com/glossary/object-detection) models with oriented bounding boxes.
 
 ## FAQ
 

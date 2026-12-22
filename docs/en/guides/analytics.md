@@ -22,9 +22,9 @@ Analytics with [Ultralytics YOLO26](https://github.com/ultralytics/ultralytics/)
 
 ## Visual Samples
 
-|                                                  Line Graph                                                  |                                                  Bar Plot                                                   |                                                   Pie Chart                                                    |
-| :----------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------------------: |
-| ![YOLO analytics line graph for object tracking](https://cdn.ul.run/i/ab5f7bbe8dbf3ffa16c5b3f57e2a1e62.avif) | ![YOLO analytics bar plot for detection counts](https://cdn.ul.run/i/fb022fb21fdc90c61acd4f7f4271e1aa.avif) | ![YOLO analytics pie chart for class distribution](https://cdn.ul.run/i/cf6e1e1697aa19aa016600c7fe8ea937.avif) |
+|                                                    Line Graph                                                    |                                                   Bar Plot                                                    |                                                       Pie Chart                                                       |
+| :--------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------: |
+| ![YOLO analytics line graph of detections per frame](https://cdn.ul.run/i/f5080927bab32ad8f98735c4d26c15bc.avif) | ![YOLO analytics bar plot of detections by class](https://cdn.ul.run/i/3ad0ea18be2d0f8235859a1fb4e2db8f.avif) | ![YOLO analytics donut chart of detection share by class](https://cdn.ul.run/i/24a84e09bb56dcdbba7fb70b3b20f7fd.avif) |
 
 ## Why Visualize Detection Data?
 
@@ -35,7 +35,7 @@ Analytics with [Ultralytics YOLO26](https://github.com/ultralytics/ultralytics/)
 
 ## Generate Analytics Graphs
 
-Pass your video to the `Analytics` solution and select a chart with `analytics_type`. The solution runs detection and tracking on every frame and renders a 1280×720 chart (by default) you can write straight to an output video. Switch between `"line"`, `"bar"`, `"pie"`, and `"area"` with a single argument.
+Pass your video to the `Analytics` solution and select a chart with `analytics_type`. The solution runs detection on every frame and renders a 1280×720 chart (by default) you can write straight to an output video. Switch between `"line"`, `"bar"`, `"pie"`, and `"area"` with a single argument.
 
 !!! example "Analytics using Ultralytics YOLO"
 
@@ -90,7 +90,7 @@ Pass your video to the `Analytics` solution and select a chart with `analytics_t
             success, im0 = cap.read()
             if success:
                 frame_count += 1
-                results = analytics(im0, frame_count)  # track objects and update the analytics graph
+                results = analytics(im0, frame_count)  # detect objects and update the analytics graph
 
                 # print(results)  # access the output
 
@@ -110,7 +110,7 @@ Here's a table outlining the Analytics arguments:
 {% from "macros/solutions-args.md" import param_table %}
 {{ param_table(["model", "analytics_type", "figsize", "line_width", "verbose"]) }}
 
-You can also use [`track`](../modes/track.md) arguments in the `Analytics` solution.
+The `Analytics` solution runs `predict` unless you set [`tracker`](../modes/track.md) (default `None`), and supports these arguments:
 
 {% include "macros/solutions-track-args.md" %}
 
@@ -160,7 +160,7 @@ To generate a pie chart, set `analytics_type="pie"` in the [Python example above
 
 ### Can Ultralytics YOLO26 be used to track objects and dynamically update visualizations?
 
-Yes. Tracking is built into the `Analytics` solution: it tracks multiple objects in real time and refreshes the chart from the tracked objects' data every 30 frames, so line graphs, bar plots, pie charts, and area plots all reflect live counts. This is exactly what the frame loop in the [Python example above](#generate-analytics-graphs) does. To learn about the underlying tracking functionality, see the [Tracking](../modes/track.md) section.
+Yes. The `Analytics` solution counts the objects detected in each frame and refreshes the chart every 30 frames, so line graphs, bar plots, pie charts, and area plots all reflect live counts. This is exactly what the frame loop in the [Python example above](#generate-analytics-graphs) does. To chart tracked objects instead, set `tracker`, for example `tracker="botsort.yaml"`; see the [Tracking](../modes/track.md) section.
 
 ### What makes Ultralytics YOLO26 different from other object detection solutions like OpenCV and TensorFlow?
 

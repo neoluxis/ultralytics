@@ -168,16 +168,6 @@ def process_video(solution, video_path: str, needs_frame_count: bool = False):
             "parking_video",
             {"model": "parking_model", "show": SHOW, "json_file": "parking_areas"},
         ),
-        *(
-            (
-                "OCR",
-                solutions.OCR,
-                False,
-                video,
-                {"model": model, "recognizer": lambda crop: ("text", 0.9), "show": SHOW},
-            )
-            for model, video in ((MODEL, "demo_video"), ("yolo26n-seg.pt", "demo_video"), ("yolo26n-obb.pt", "boats"))
-        ),
         (
             "StreamlitInference",
             solutions.Inference,
@@ -312,16 +302,14 @@ def test_area_chart_padding():
     analytics.update_graph(frame_number=2, count_dict={"person": 1, "car": 3, "truck": 5}, plot="area")
     plot_im = analytics.update_graph(frame_number=3, count_dict={"car": 6}, plot="area")
     assert plot_im is not None, "Area chart plot returned None"
-    history = {line.get_label(): line.get_ydata().tolist() for line in analytics.ax.lines}
-    assert history == {
-        "car Data Points": [2, 3, 6],
-        "person Data Points": [4, 1, 0],
-        "truck Data Points": [0, 5, 0],
+    assert analytics.lines == {
+        "car": [2, 3, 6],
+        "person": [4, 1, 0],
+        "truck": [0, 5, 0],
     }
     analytics.max_points = 3  # an empty frame records 0 for every class and the oldest point is trimmed
     analytics.update_graph(frame_number=4, count_dict={}, plot="area")
-    history = {line.get_label(): line.get_ydata().tolist() for line in analytics.ax.lines}
-    assert history == {"car Data Points": [3, 6, 0], "person Data Points": [1, 0, 0], "truck Data Points": [5, 0, 0]}
+    assert analytics.lines == {"car": [3, 6, 0], "person": [1, 0, 0], "truck": [5, 0, 0]}
 
 
 def test_config_update_method_with_invalid_argument():
@@ -404,15 +392,3 @@ def test_display_output_method():
         mock_imshow.assert_called_once()
         mock_wait.assert_called_once()
         mock_destroy.assert_called_once()
-
-
-def test_ocr_lines():
-    """Test deterministic line grouping and left-to-right ordering."""
-    polygons = np.array(
-        [
-            [[20, 20], [40, 20], [40, 30], [20, 30]],
-            [[0, 0], [10, 0], [10, 10], [0, 10]],
-            [[20, 0], [30, 0], [30, 10], [20, 10]],
-        ]
-    )
-    assert solutions.OCR.lines(polygons) == [[1, 2], [0]]

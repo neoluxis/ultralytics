@@ -10,7 +10,7 @@ keywords: Segment Anything, SAM, SAM-1, image segmentation, promptable segmentat
 
     This is the original SAM model from Meta. For improved capabilities, see [SAM 2](sam-2.md) for video segmentation or [SAM 3](sam-3.md) for Promptable Concept Segmentation with text and image exemplar prompts.
 
-<a href="https://colab.research.google.com/github/ultralytics/notebooks/blob/main/notebooks/inference-with-meta-sam-and-sam2-using-ultralytics-python-package.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="How to use Segment Anything In Colab"></a>
+[![Segment with SAM, SAM 2 and SAM 3 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ultralytics/notebooks/blob/main/notebooks/inference-with-meta-sam-and-sam2-using-ultralytics-python-package.ipynb)
 
 The Segment Anything Model (SAM) from Meta introduced promptable [image segmentation](https://www.ultralytics.com/glossary/image-segmentation): given a point, box, or mask prompt, it returns a mask for the indicated object, with a lightweight decoder fast enough for interactive use.
 
@@ -169,16 +169,14 @@ Here we compare Meta's SAM-b model with Ultralytics segmentation models, includi
 
 | Model                                                                                          | Size<br><sup>(MB)</sup> | Parameters<br><sup>(M)</sup> | Speed (CPU)<br><sup>(ms/im)</sup> |
 | ---------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------- | --------------------------------- |
-| Meta SAM-b                                                                                     | 375                     | 93.7                         | 41703                             |
-| [MobileSAM](mobile-sam.md)                                                                     | 40.7                    | 10.1                         | 23802                             |
-| [FastSAM-s](fast-sam.md) with YOLOv8 [backbone](https://www.ultralytics.com/glossary/backbone) | 23.9                    | 11.8                         | 58.0                              |
-| Ultralytics [YOLOv8n-seg](https://platform.ultralytics.com/ultralytics/yolov8/yolov8n-seg)     | 7.1 (52.8x smaller)     | 3.4 (27.6x less)             | 24.8 (1682x faster)               |
-| Ultralytics [YOLO11n-seg](https://platform.ultralytics.com/ultralytics/yolo11/yolo11n-seg)     | **6.2** (60.5x smaller) | 2.9 (32.3x less)             | **24.3** (1716x faster)           |
-| Ultralytics [YOLO26n-seg](https://platform.ultralytics.com/ultralytics/yolo26/yolo26n-seg)     | 6.7 (56.0x smaller)     | **2.7** (34.7x less)         | 25.2 (1655x faster)               |
+| Meta SAM-b                                                                                     | 375                     | 93.7                         | 46284.48                          |
+| [MobileSAM](mobile-sam.md)                                                                     | 40.7                    | 10.1                         | 45537.02                          |
+| [FastSAM-s](fast-sam.md) with YOLOv8 [backbone](https://www.ultralytics.com/glossary/backbone) | 23.9                    | 11.8                         | 20.23                             |
+| Ultralytics [YOLOv8n-seg](https://platform.ultralytics.com/ultralytics/yolov8/yolov8n-seg)     | 7.1 (52.8x smaller)     | 3.4 (27.6x less)             | 12.13                             |
+| Ultralytics [YOLO11n-seg](https://platform.ultralytics.com/ultralytics/yolo11/yolo11n-seg)     | **6.2** (60.5x smaller) | 2.9 (32.3x less)             | **10.24**                         |
+| Ultralytics [YOLO26n-seg](https://platform.ultralytics.com/ultralytics/yolo26/yolo26n-seg)     | 6.7 (56.0x smaller)     | **2.7** (34.7x less)         | 12.45                             |
 
-This comparison demonstrates the substantial differences in model sizes and speeds between SAM variants and YOLO segmentation models. While SAM provides unique automatic segmentation capabilities, YOLO models, particularly YOLOv8n-seg, YOLO11n-seg and YOLO26n-seg, are significantly smaller, faster, and more computationally efficient.
-
-SAM speeds measured with PyTorch, YOLO speeds measured with ONNX Runtime. Tests run on a 2025 Apple M4 Air with 16GB of RAM using `torch==2.10.0`, `ultralytics==8.4.31`, and `onnxruntime==1.24.4`. To reproduce this test:
+CPU timings use eight EPYC 9655 cores, Ultralytics 8.4.244, PyTorch 2.16 (SAM and FastSAM) and ONNX Runtime 1.32 FP32 (YOLO). We averaged six runs for automatic SAM masks and 100 for FastSAM and YOLO on `bus.jpg` and `zidane.jpg` after warmup (batch size 1). The models produce different kinds of masks.
 
 !!! example
 
@@ -191,20 +189,20 @@ SAM speeds measured with PyTorch, YOLO speeds measured with ONNX Runtime. Tests 
         for file in ["sam_b.pt", "mobile_sam.pt"]:
             model = SAM(file)
             model.info()
-            model(ASSETS)
+            model(ASSETS, batch=1, device="cpu")
 
         # Profile FastSAM-s
         model = FastSAM("FastSAM-s.pt")
         model.info()
-        model(ASSETS)
+        model(ASSETS, batch=1, device="cpu")
 
         # Profile YOLO models (ONNX)
         for file_name in ["yolov8n-seg.pt", "yolo11n-seg.pt", "yolo26n-seg.pt"]:
             model = YOLO(file_name)
             model.info()
-            onnx_path = model.export(format="onnx", dynamic=True, nms=False)  # YOLO26 NMS-free head; no-op for YOLOv8/YOLO11
+            onnx_path = model.export(format="onnx", dynamic=True)
             model = YOLO(onnx_path)
-            model(ASSETS)
+            model(ASSETS, batch=1, device="cpu")
         ```
 
 ## Auto-Annotation: A Quick Path to Segmentation Datasets
@@ -292,7 +290,7 @@ yolo predict model=sam_b.pt source=path/to/image.jpg
 
 ### How do SAM and YOLO models compare in terms of performance?
 
-Compared to YOLO models, SAM variants like SAM-b, MobileSAM, and FastSAM-s are typically larger and slower but offer unique zero-shot segmentation capabilities. For example, [YOLO26n-seg](https://platform.ultralytics.com/ultralytics/yolo26/yolo26n-seg) is **56x smaller** and over **1650x faster** than Meta's original SAM-b model on CPU. This makes YOLO models ideal for applications requiring rapid, lightweight, and computationally efficient segmentation, while SAM models excel in flexible, promptable, and zero-shot segmentation tasks.
+Compared to YOLO models, SAM variants like SAM-b, MobileSAM, and FastSAM-s are typically larger and slower but offer unique zero-shot segmentation capabilities. For example, [YOLO26n-seg](https://platform.ultralytics.com/ultralytics/yolo26/yolo26n-seg) has about 1/56 the file size of SAM-b. On 8 EPYC 9655 cores, YOLO26n-seg took 12.45 ms with ONNX Runtime, compared with 46.28 seconds for automatic mask generation with SAM-b in PyTorch. This makes YOLO models ideal for applications requiring rapid, lightweight, and computationally efficient segmentation, while SAM models excel in flexible, promptable, and zero-shot segmentation tasks.
 
 ### How can I auto-annotate my dataset using SAM?
 

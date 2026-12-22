@@ -7,24 +7,28 @@ import glob
 import math
 import os
 import time
-import urllib
+from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
 from io import BytesIO
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
-from threading import Thread
+from threading import Condition, Thread
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
 import torch
 from PIL import Image, ImageOps
 
-from ultralytics.data.utils import FORMATS_HELP_MSG, IMG_FORMATS, VID_FORMATS, tile_windows
-from ultralytics.utils import IS_COLAB, IS_KAGGLE, LOGGER, NUM_THREADS, REQUEST_HEADERS, ops
+from ultralytics.data.utils import FORMATS_HELP_MSG, IMG_FORMATS, PDF_FORMATS, VID_FORMATS, tile_windows
+from ultralytics.utils import IS_JUPYTER, LOGGER, NUM_THREADS, REQUEST_HEADERS, ops
 from ultralytics.utils.checks import check_requirements
 from ultralytics.utils.patches import PIL_FALLBACK_SUFFIXES, imread
+
+YOUTUBE_HOSTS = {"www.youtube.com", "youtube.com", "youtu.be"}
+IMREAD_FLAGS = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}
 
 
 @dataclass
@@ -73,8 +77,10 @@ class LoadStreams:
         vid_stride (int): Video frame-rate stride.
         buffer (bool): Whether to buffer input streams.
         running (bool): Flag to indicate if the streaming thread is running.
+        new_frame (Condition): Signaled by reader threads after storing a frame, waking a waiting consumer at once.
         mode (str): Set to 'stream' indicating real-time capture.
-        imgs (list[list[np.ndarray]]): List of image frames for each stream.
+        imgs (list[list[tuple[np.ndarray, int]]]): Buffered images paired with source frame indices.
+        frame_steps (list[int]): Source frame distance between delivered images for each stream.
         fps (list[float]): List of FPS for each stream.
         frames (list[int]): List of total frames for each stream.
         threads (list[Thread]): List of threads for each stream.
@@ -116,6 +122,7 @@ class LoadStreams:
         torch.backends.cudnn.benchmark = True  # faster for fixed-size inference
         self.buffer = buffer  # buffer input streams
         self.running = True  # running flag for Thread
+        self.new_frame = Condition()
         self.mode = "stream"
         self.vid_stride = vid_stride  # video frame-rate stride
         self.cv2_flag = cv2.IMREAD_GRAYSCALE if channels == 1 else cv2.IMREAD_COLOR  # grayscale or color (BGR)
@@ -133,18 +140,21 @@ class LoadStreams:
         self.frames = [0] * n
         self.threads = [None] * n
         self.caps = [None] * n  # video capture objects
-        self.imgs = [[] for _ in range(n)]  # images
+        self.imgs = [[] for _ in range(n)]  # images paired with their source frame indices
+        self.frame_indices = [0] * n
+        self.frame_steps = [vid_stride] * n
         self.shape = [[] for _ in range(n)]  # image shapes
         self.sources = [ops.clean_str(x).replace(os.sep, "_") for x in sources]  # clean source names for later
         try:
             for i, s in enumerate(sources):  # index, source
                 # Start thread to read frames from video stream
                 st = f"{i + 1}/{n}: {s}... "
-                if urllib.parse.urlparse(s).hostname in {"www.youtube.com", "youtube.com", "youtu.be"}:  # YouTube video
-                    # YouTube format i.e. 'https://www.youtube.com/watch?v=Jsn8D3aC840' or 'https://youtu.be/Jsn8D3aC840'
+                if urlsplit(s).hostname in YOUTUBE_HOSTS:
                     s = get_best_youtube_url(s)
+                    if not s:
+                        raise ConnectionError(f"{st}No MP4 video stream found")
                 s = int(s) if s.isnumeric() else s  # i.e. s = '0' local webcam
-                if s == 0 and (IS_COLAB or IS_KAGGLE):
+                if s == 0 and IS_JUPYTER:
                     raise NotImplementedError(
                         "'source=0' webcam not supported in Colab and Kaggle notebooks. "
                         "Try running 'source=0' in a local environment."
@@ -152,7 +162,7 @@ class LoadStreams:
                 self.caps[i] = cv2.VideoCapture(s)  # store video capture object
                 if not self.caps[i].isOpened():
                     raise ConnectionError(
-                        f"{st}Failed to open {s}. Pass a stream or a direct link to an image or video file, not a web page."
+                        f"{st}Failed to open stream. Pass a stream or a direct link to an image or video file, not a web page."
                     )
                 w = int(self.caps[i].get(cv2.CAP_PROP_FRAME_WIDTH))
                 h = int(self.caps[i].get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -164,9 +174,9 @@ class LoadStreams:
 
                 success, im = self.caps[i].read()  # guarantee first frame
                 if not success or im is None:
-                    raise ConnectionError(f"{st}Failed to read images from {s}")
+                    raise ConnectionError(f"{st}Failed to read images from stream")
                 im = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)[..., None] if self.cv2_flag == cv2.IMREAD_GRAYSCALE else im
-                self.imgs[i].append(im)
+                self.imgs[i].append((im, 0))
                 self.shape[i] = im.shape
                 self.threads[i] = Thread(target=self.update, args=([i, self.caps[i], s]), daemon=True)
                 LOGGER.info(f"{st}Success ✅ ({self.frames[i]} frames of shape {w}x{h} at {self.fps[i]:.2f} FPS)")
@@ -197,10 +207,12 @@ class LoadStreams:
                         cap.open(stream)  # re-open stream if signal was lost
                     elif self.cv2_flag == cv2.IMREAD_GRAYSCALE:
                         im = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)[..., None]
-                    if self.buffer:
-                        self.imgs[i].append(im)
-                    else:
-                        self.imgs[i] = [im]
+                    with self.new_frame:
+                        if self.buffer:
+                            self.imgs[i].append((im, n))
+                        else:
+                            self.imgs[i] = [(im, n)]
+                        self.new_frame.notify()
             else:
                 time.sleep(0.01)  # wait until the buffer has room
 
@@ -228,25 +240,19 @@ class LoadStreams:
         self.count += 1
 
         images = []
-        for i, x in enumerate(self.imgs):
-            # Wait until a frame is available in each buffer
-            while not x:
-                if not self.threads[i].is_alive():
-                    self.close()
-                    raise StopIteration
-                time.sleep(1 / min(self.fps))
-                x = self.imgs[i]
-                if not x:
-                    LOGGER.warning(f"Waiting for stream {i}")
-
-            # Get and remove the first frame from imgs buffer
-            if self.buffer:
-                images.append(x.pop(0))
-
-            # Get the last frame, and clear the rest from the imgs buffer
-            else:
-                images.append(x.pop(-1) if x else np.zeros(self.shape[i], dtype=np.uint8))
-                x.clear()
+        for i in range(self.bs):
+            with self.new_frame:  # wait until a frame is available in each buffer, waking as soon as one is stored
+                while not self.imgs[i] and self.threads[i].is_alive():
+                    if not self.new_frame.wait(1 / min(self.fps)):
+                        LOGGER.warning(f"Waiting for stream {i}")
+                frame = self.imgs[i].pop(0) if self.imgs[i] else None  # unbuffered readers store only the latest
+            if frame is None:  # the reader stopped
+                self.close()  # outside the lock, which the reader threads being joined may need
+                raise StopIteration
+            image, frame_index = frame
+            images.append(image)
+            self.frame_steps[i] = max(self.vid_stride, frame_index - self.frame_indices[i])
+            self.frame_indices[i] = frame_index
 
         return self.sources, images, [""] * self.bs
 
@@ -398,53 +404,75 @@ class LoadImagesAndVideos:
                 rows = rows[1:] if rows[:1] == [["source"]] else rows  # optional header row
                 path = [p for row in rows for p in row]
             path = [p.strip() for p in path if p.strip()]
-        files = []
+        files, skip_pdf = [], set()
         for p in path if isinstance(path, (list, tuple)) else [path]:
             a = str(Path(p).absolute())  # do not use .resolve() https://github.com/ultralytics/ultralytics/issues/2912
             if parent and not (glob.glob(a, recursive=True) if "*" in a else os.path.exists(a)):
                 a = str((parent / p).absolute())  # resolve unmatched manifest entries relative to the manifest
             if "*" in a:
-                files.extend(sorted(glob.glob(a, recursive=True)))  # glob
+                found = sorted(glob.glob(a, recursive=True))  # glob
+                files.extend(found)
+                if not a.lower().endswith(".pdf"):
+                    skip_pdf.update(found)
             elif os.path.isdir(a):
-                files.extend(sorted(glob.glob(os.path.join(glob.escape(a), "*.*"))))  # dir
+                found = sorted(glob.glob(os.path.join(glob.escape(a), "*.*")))  # dir
+                files.extend(found)
+                skip_pdf.update(found)
             elif os.path.isfile(a):
                 files.append(a)  # files (absolute or relative to CWD)
             else:
                 raise FileNotFoundError(f"{p} does not exist")
 
-        # Define files as images or videos
-        images, videos = [], []
+        # Define files as images, videos, or explicitly specified PDF documents
+        images, videos, pdfs = [], [], []
         for f in files:
             suffix = f.rpartition(".")[-1].lower()  # Get file extension without the dot and lowercase
             if suffix in IMG_FORMATS:
                 images.append(f)
             elif suffix in VID_FORMATS:
                 videos.append(f)
-        ni, nv = len(images), len(videos)
+            elif suffix in PDF_FORMATS and f not in skip_pdf:
+                pdfs.append(f)
+        ni, nv, npdf = len(images), len(videos), len(pdfs)
 
-        self.files = images + videos
-        self.nf = ni + nv  # number of files
+        self.files = images + videos + pdfs
+        self.nf = ni + nv + npdf  # number of files
         self.ni = ni  # number of images
-        self.video_flag = [False] * ni + [True] * nv
-        self.mode = "video" if ni == 0 else "image"  # default to video if no images
+        self.video_flag = [False] * ni + [True] * nv + [False] * npdf
+        self.pdf_flag = [False] * (ni + nv) + [True] * npdf
+        self.mode = "video" if ni == 0 and nv > 0 else "image"
         self.vid_stride = vid_stride  # video frame-rate stride
         self.bs = batch
-        self.cv2_flag = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}.get(channels, cv2.IMREAD_UNCHANGED)
-        if any(videos):
-            self._new_video(videos[0])  # new video
+        self.cv2_flag = IMREAD_FLAGS.get(channels, cv2.IMREAD_UNCHANGED)
+        self.pdf = None
+        self.pdf_page = self.pdf_pages = 0
+        self.pdf_hook = None
+        if videos and not images:  # mixed sources open the first video after the images
+            self._new_video(videos[0])
         else:
             self.cap = None
         if self.nf == 0:
-            raise FileNotFoundError(f"No images or videos found in {source_path}. {FORMATS_HELP_MSG}")
+            raise FileNotFoundError(
+                f"No images, videos, or PDFs found in {source_path}. {FORMATS_HELP_MSG}\ndocuments: {PDF_FORMATS}"
+            )
+
+    def _close_pdf(self):
+        """Release any open PDF document handle and reset page state."""
+        if self.pdf is not None:
+            self.pdf.close()
+            self.pdf = None
+        self.pdf_page = self.pdf_pages = 0
 
     def close(self):
-        """Release the current video capture object, e.g. when inference stops before the video ends."""
+        """Release any open video capture or PDF document handle."""
         if self.cap:
             self.cap.release()
+        self._close_pdf()
 
     def __iter__(self):
         """Iterate through image/video files, yielding source paths, images, and metadata."""
         self.count = 0
+        self._close_pdf()
         return self
 
     def __next__(self) -> tuple[list[str], list[np.ndarray], list[str]]:
@@ -480,6 +508,28 @@ class LoadImagesAndVideos:
                     if self.cap:
                         self.cap.release()
                     if imgs:  # flush so a batch never spans two videos, the next video opens on the next call
+                        break
+            elif self.pdf_flag[self.count]:
+                self.mode = "image"
+                if self.pdf is None:
+                    self._new_pdf(path)
+                if self.pdf_page < self.pdf_pages:
+                    with closing(self.pdf[self.pdf_page]) as page:
+                        with closing(page.render(scale=150 / 72)) as bitmap:
+                            im0 = bitmap.to_numpy().copy()  # BGR uint8; copy detaches from PDFium bitmap buffer
+                        page_path = f"{Path(path).with_suffix('')}_page{self.pdf_page + 1}.jpg"
+                        if self.pdf_hook is not None:
+                            self.pdf_hook(page_path, page, im0.shape[1], im0.shape[0])
+                    if self.cv2_flag == cv2.IMREAD_GRAYSCALE:
+                        im0 = cv2.cvtColor(im0, cv2.COLOR_BGR2GRAY)[..., None]
+                    self.pdf_page += 1
+                    paths.append(page_path)
+                    imgs.append(im0)
+                    info.append(f"pdf {self.count + 1}/{self.nf} (page {self.pdf_page}/{self.pdf_pages}) {path}: ")
+                else:
+                    self._close_pdf()
+                    self.count += 1
+                    if imgs:
                         break
             else:
                 # Handle image files
@@ -523,6 +573,15 @@ class LoadImagesAndVideos:
             raise FileNotFoundError(f"Failed to open video {path}")
         self.frames = math.ceil(self.cap.get(cv2.CAP_PROP_FRAME_COUNT) / self.vid_stride)
 
+    def _new_pdf(self, path: str):
+        """Open a PDF document lazily with pypdfium2 for page-by-page streaming rasterization."""
+        check_requirements("pypdfium2>=5.0.0")
+        import pypdfium2 as pdfium
+
+        self.pdf = pdfium.PdfDocument(path)
+        self.pdf_page = 0
+        self.pdf_pages = len(self.pdf)
+
     def __len__(self) -> int:
         """Return the number of batches in the dataset."""
         return math.ceil(self.nf / self.bs)  # number of batches
@@ -560,28 +619,34 @@ class LoadPilAndNumpy:
         """Initialize a loader for PIL and Numpy images, converting inputs to a standardized format.
 
         Args:
-            im0 (PIL.Image.Image | np.ndarray | list): Single image or list of images in PIL or numpy format.
-            channels (int): Number of image channels (1 for grayscale, 3 for color).
+            im0 (PIL.Image.Image | np.ndarray | list): A PIL image, NumPy array, or list including local TIFF paths.
+            channels (int): Number of image channels expected by the model.
         """
         if not isinstance(im0, list):
             im0 = [im0]
         if not im0:  # an empty batch otherwise fails unnamed inside np.stack in Predictor.preprocess
             raise FileNotFoundError("No images found in source, predict requires at least one image.")
-        # use `image{i}.jpg` when Image.filename returns an empty path.
-        self.paths = [getattr(im, "filename", "") or f"image{i}.jpg" for i, im in enumerate(im0)]
+        self.paths = [
+            str(im) if isinstance(im, Path) else getattr(im, "filename", "") or f"image{i}.jpg"
+            for i, im in enumerate(im0)
+        ]
         self.im0 = [self._single_check(im, channels) for im in im0]
         self.mode = "image"
         self.bs = self.frames = len(self.im0)
         self.count = 0
 
     @staticmethod
-    def _single_check(im: Image.Image | np.ndarray, channels: int = 3) -> np.ndarray:
+    def _single_check(im: Image.Image | np.ndarray | str | Path, channels: int = 3) -> np.ndarray:
         """Validate an image and normalize its channel count.
 
         Notes:
             - PIL inputs are converted to NumPy and returned in OpenCV-compatible BGR order for color images.
             - NumPy color inputs are assumed to use OpenCV-compatible BGR order.
         """
+        if isinstance(im, (str, Path)):
+            if (bands := imread(im, IMREAD_FLAGS.get(channels, cv2.IMREAD_UNCHANGED))) is None:
+                raise FileNotFoundError(f"Image Not Found {im}")
+            return bands
         if not isinstance(im, (Image.Image, np.ndarray)):
             raise TypeError(f"Expected PIL/np.ndarray image type, but got {type(im)}")
         pil = isinstance(im, Image.Image)
@@ -589,7 +654,9 @@ class LoadPilAndNumpy:
             im = ImageOps.exif_transpose(im) if im.getexif().get(274, 1) in range(2, 9) else im  # skip the upright copy
             if im.mode.startswith("I;16"):  # convert() clips 16-bit values at 255, scale them like cv2 does
                 im = Image.fromarray((np.asarray(im) >> 8).astype(np.uint8))
-            flag = "L" if channels == 1 else "RGB"
+            flag = "L" if channels == 1 or im.mode in {"1", "L", "I", "F"} else "RGB"
+            if channels in {2, 4} and (im.mode in {"LA", "RGBA"} or "transparency" in im.info):
+                flag = "LA" if channels == 2 and im.mode == "LA" else "RGBA"
             im = np.asarray(im if im.mode == flag else im.convert(flag))  # convert() copies even when mode matches
         elif im.dtype == np.uint16:  # e.g. cv2.IMREAD_UNCHANGED frames, scaled to 8 bits like imread and PIL I;16
             im = (im >> 8).astype(np.uint8)
@@ -601,9 +668,9 @@ class LoadPilAndNumpy:
         # ahead of the cvtColor calls, which assert on an empty input instead of raising this message.
         if im.ndim != 3 or not all(im.shape):
             raise ValueError(f"Expected a single (H, W, C) image, but got array of shape {im.shape}")
-        if pil:
-            return im if channels == 1 else cv2.cvtColor(im, cv2.COLOR_RGB2BGR)
         c = im.shape[2]
+        if pil and c >= 3:
+            im = cv2.cvtColor(im, cv2.COLOR_RGBA2BGRA if c == 4 else cv2.COLOR_RGB2BGR)
         if c == channels:
             return im
         if c == 2:  # gray + alpha
@@ -613,8 +680,10 @@ class LoadPilAndNumpy:
             if u8 and channels == 3:
                 return cv2.cvtColor(im[..., 0], cv2.COLOR_GRAY2BGR)
             return np.repeat(im, channels, axis=2)
-        if channels == 1:
-            return cv2.cvtColor(im, cv2.COLOR_BGRA2GRAY if c == 4 else cv2.COLOR_BGR2GRAY)[..., None]
+        if channels in {1, 2}:
+            gray = cv2.cvtColor(im, cv2.COLOR_BGRA2GRAY if c == 4 else cv2.COLOR_BGR2GRAY)
+            # OpenCV expands gray-alpha PNGs to BGRA. With no alpha, repeat gray as for a one-band input.
+            return gray[..., None] if channels == 1 else np.dstack((gray, im[..., 3] if c == 4 else gray))
         return cv2.cvtColor(im, cv2.COLOR_BGRA2BGR) if u8 and c == 4 else np.ascontiguousarray(im[..., :3])
 
     def __len__(self) -> int:
@@ -709,15 +778,15 @@ class LoadTensor:
         return self.bs
 
 
-def autocast_list(source: list[Any]) -> list[Image.Image | np.ndarray]:
-    """Convert a list of sources into a list of numpy arrays or PIL images for Ultralytics prediction.
+def autocast_list(source: list[Any], channels: int = 3) -> list[Image.Image | np.ndarray | Path]:
+    """Prepare a list of image sources for Ultralytics prediction.
 
     Args:
         source (list[Any]): List of file paths, URLs, PIL images, or numpy arrays.
+        channels (int): Number of image channels expected by the model.
 
     Returns:
-        (list[PIL.Image.Image | np.ndarray]): List of PIL images (paths and URLs are opened and EXIF-transposed) or
-            numpy arrays.
+        (list[PIL.Image.Image | np.ndarray | Path]): PIL images, NumPy arrays, or local multispectral TIFF paths.
 
     Raises:
         TypeError: If an element is not a supported source type.
@@ -729,6 +798,9 @@ def autocast_list(source: list[Any]) -> list[Image.Image | np.ndarray]:
                 import requests  # scoped as slow import
 
                 im = BytesIO(requests.get(im, headers=REQUEST_HEADERS, timeout=30).content)
+            elif channels > 3 and Path(im).suffix.lower() in {".tif", ".tiff"}:
+                files.append(Path(im))
+                continue
             im = Image.open(im)
             filename = im.filename
             im = ImageOps.exif_transpose(im)
@@ -745,53 +817,40 @@ def autocast_list(source: list[Any]) -> list[Image.Image | np.ndarray]:
     return files
 
 
-def get_best_youtube_url(url: str, method: str = "pytube") -> str | None:
-    """Retrieve the URL of the best quality MP4 video stream from a given YouTube video.
+def get_best_youtube_url(url: str) -> str | None:
+    """Get the highest-resolution direct MP4 video stream for a public YouTube video.
 
     Args:
-        url (str): The URL of the YouTube video.
-        method (str): The method to use for extracting video info. Options are "pytube", "pafy", and "yt-dlp".
+        url (str): YouTube watch, short, embed or Shorts URL.
 
     Returns:
-        (str | None): The URL of the best quality MP4 video stream, or None if no suitable stream is found.
+        (str | None): The video-only MP4 URL, or None if no direct stream is available.
 
     Examples:
-        >>> url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        >>> best_url = get_best_youtube_url(url)
-        >>> print(best_url)
-        https://rr4---sn-q4flrnek.googlevideo.com/videoplayback?expire=...
-
-    Notes:
-        - Requires additional libraries based on the chosen method: pytubefix, pafy, or yt-dlp.
-        - For the "yt-dlp" method, it looks for formats with video codec, no audio, and *.mp4 extension.
+        >>> best_url = get_best_youtube_url("https://youtu.be/G17sBkb38XQ")
     """
-    if method == "pytube":
-        # Switched from pytube to pytubefix to resolve https://github.com/pytube/pytube/issues/1954
-        check_requirements("pytubefix>=6.5.2")
-        from pytubefix import YouTube
+    import requests
 
-        stream = (
-            YouTube(url).streams.filter(file_extension="mp4", only_video=True).order_by("resolution").desc().first()
-        )
-        if stream:
-            return stream.url
+    parsed = urlsplit(url)
+    video_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+    if video_id == "watch":
+        video_id = parse_qs(parsed.query).get("v", [""])[0]
 
-    elif method == "pafy":
-        check_requirements(("pafy", "youtube_dl==2020.12.2"))
-        import pafy
+    # The anonymous player needs visitor data to return direct video URLs.
+    api = "https://www.youtube.com/youtubei/v1"
+    client = {"clientName": "VISIONOS", "clientVersion": "1.02"}
+    payload = {"context": {"client": client}}
+    with requests.Session() as session:
+        visitor = session.post(f"{api}/visitor_id", json=payload, timeout=10)
+        visitor.raise_for_status()
+        client["visitorData"] = visitor.json()["responseContext"]["visitorData"]
+        player = session.post(f"{api}/player", json={**payload, "videoId": video_id}, timeout=10)
+        player.raise_for_status()
 
-        return pafy.new(url).getbestvideo(preftype="mp4").url
-
-    elif method == "yt-dlp":
-        check_requirements("yt-dlp")
-        import yt_dlp
-
-        with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
-            info_dict = ydl.extract_info(url, download=False)  # extract info
-        for f in reversed(info_dict.get("formats", [])):  # reversed because best is usually last
-            # Find a format with video codec, no audio, *.mp4 extension
-            if f["vcodec"] != "none" and f["acodec"] == "none" and f["ext"] == "mp4":
-                return f.get("url")
+    formats = player.json().get("streamingData", {}).get("adaptiveFormats", [])
+    # Preserve the last stream at a given resolution when multiple codecs tie.
+    videos = (f for f in reversed(formats) if f["mimeType"].startswith("video/mp4") and f.get("url"))
+    return max(videos, key=lambda f: f["height"], default={}).get("url")
 
 
 # Define constants

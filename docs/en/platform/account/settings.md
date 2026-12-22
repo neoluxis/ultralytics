@@ -250,7 +250,7 @@ See [API Keys](api-keys.md) for full documentation.
 
 The `Plans` tab lets you compare available plans and upgrade or downgrade your subscription.
 
-![Ultralytics Platform Settings Plans Tab Free Pro Enterprise Comparison](https://cdn.ul.run/i/35c3ef00fbda8e1c50216c655530a649.avif)<!-- screenshot -->
+![Ultralytics Platform Settings Plans Tab Free Pro Enterprise Comparison](https://cdn.ul.run/i/48f9dedf6de52877d8fda310a310781d.avif)<!-- screenshot -->
 
 {% include "macros/platform-plan-comparison.md" %}
 
@@ -326,18 +326,18 @@ In a team workspace, grouping by API key shows which automation sent requests; g
 The `Referrals` tab holds your personal referral link under the heading **Give $10, get $10**. Click **Copy link** and
 share it anywhere — the code is applied automatically at signup.
 
-![Ultralytics Platform Settings Referrals Tab](https://cdn.ul.run/i/de42d722e31147b67f9f48004059b535.avif)<!-- screenshot -->
+![Ultralytics Platform Settings Referrals Tab](https://cdn.ul.run/i/84cbc3b69c3dc394d17a47b0ee6bae4d.avif)<!-- screenshot -->
 
-- A friend who signs up with your link gets $10 in credits on top of the usual [signup credit](billing.md#free-plan)
-- You get $10 once they top up $10 in credits on their personal account; Pro subscriptions and team payments do not
-  count
+- A friend who signs up with your link gets $10 in bonus credits, on top of the usual
+  [signup credit](billing.md#free-plan), once their paid top-ups on their personal account reach $20
+- You get $10 at the same time; Pro subscriptions and team payments do not count toward the $20
 - Rewards land in your Platform balance as [Promo Bonus](billing.md#transaction-types) transactions
-- Each link covers up to 100 friends ($1,000 in rewards); the tab counts signups, qualified referrals, earned credit,
-  and signups used
+- Each link covers up to 10 friends ($100 in rewards); the tab counts signups, qualified referrals, earned credit, and
+  signups used
 
 Referral rewards apply to new users only, one code per person. You cannot refer yourself or accounts you control, and
 the rewards are Platform credits with no cash value that cannot be transferred. A refund that drops a friend's paid
-top-ups below $10 reverses your reward, and that friend cannot earn another one.
+top-ups below $20 reverses both rewards, and that friend cannot earn another one.
 
 ## Teams Tab
 
@@ -388,8 +388,7 @@ See [Teams](teams.md) for full documentation on team creation, switching workspa
 
 ## Integrations Tab
 
-The `Integrations` tab is a searchable list, grouped into three categories, of external services you can connect to the
-active workspace.
+Search the `Integrations` tab by service name or browse by category.
 
 **Infrastructure**
 
@@ -397,6 +396,10 @@ active workspace.
 - **Amazon S3** — use datasets stored in S3 without uploading a copy. See [Amazon S3](../integrations/amazon-s3.md).
 - **Google Cloud Storage** — use datasets stored in GCS without uploading a copy. See [Google Cloud Storage](../integrations/google-cloud-storage.md).
 - **Azure Blob Storage** — use datasets stored in Azure without uploading a copy. See [Azure Blob Storage](../integrations/azure-blob-storage.md).
+
+**Access**
+
+- **AI assistants** — review the [permissions](../mcp.md#permissions) you granted each app and click **Disconnect** to revoke access. Jobs the app already started continue running. To change permissions, [connect again from the app](../mcp.md#connect).
 
 **Notifications**
 

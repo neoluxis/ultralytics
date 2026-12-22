@@ -34,7 +34,7 @@ torch2onnx(model, torch.randn(1, 3, 224, 224), output_file="resnet18.onnx")
 
 ## Supported Export Formats
 
-The `torch2*` functions take a standard `torch.nn.Module` and an example input tensor. MNN, TF SavedModel, and TF Frozen Graph go through an intermediate ONNX or Keras artifact. No YOLO-specific attributes are required in either case.
+The `torch2*` functions take a standard `torch.nn.Module` and an example input tensor. MNN, TF SavedModel, and TF Frozen Graph go through an intermediate ONNX file or TensorFlow function. No YOLO-specific attributes are required in either case.
 
 | Format          | Function                                                          | Install                                                                                          | Output                         |
 | --------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------ |
@@ -45,7 +45,7 @@ The `torch2*` functions take a standard `torch.nn.Module` and an example input t
 | Core AI         | [`torch2coreai()`](../reference/utils/export/coreai.md)           | `pip install coreai-torch` (Apple silicon macOS 26+, x86_64 Linux glibc 2.34+; Python 3.11-3.15) | `.aimodel` directory           |
 | TF SavedModel   | [`onnx2saved_model()`](../reference/utils/export/tensorflow.md)   | [see detailed requirements below](#export-to-tensorflow-savedmodel)                              | `_saved_model/` directory      |
 | TF Frozen Graph | [`keras2pb()`](../reference/utils/export/tensorflow.md)           | [see detailed requirements below](#export-to-tensorflow-savedmodel)                              | `.pb` file                     |
-| PaddlePaddle    | [`torch2paddle()`](../reference/utils/export/paddle.md)           | `pip install paddlepaddle x2paddle six`                                                          | `_paddle_model/` directory     |
+| PaddlePaddle    | [`torch2paddle()`](../reference/utils/export/paddle.md)           | [see detailed requirements below](#export-to-paddlepaddle)                                       | `_paddle_model/` directory     |
 | MNN             | [`onnx2mnn()`](../reference/utils/export/mnn.md)                  | `pip install MNN`                                                                                | `.mnn` file                    |
 | NCNN            | [`torch2ncnn()`](../reference/utils/export/ncnn.md)               | `pip install ncnn pnnx`                                                                          | `_ncnn_model/` directory       |
 | ExecuTorch      | [`torch2executorch()`](../reference/utils/export/executorch.md)   | `pip install executorch`                                                                         | `_executorch_model/` directory |
@@ -160,49 +160,42 @@ TF SavedModel export goes through ONNX as an intermediate step:
 
 ```python
 from ultralytics.utils.export import onnx2saved_model, torch2onnx
+from ultralytics.utils.export.tensorflow import check_tf_requirements
 
+check_tf_requirements()  # before torch2onnx imports onnx, so protobuf is installed only once
 torch2onnx(model, im, output_file="resnet18.onnx")
-keras_model = onnx2saved_model("resnet18.onnx", output_dir="resnet18_saved_model")
+function = onnx2saved_model("resnet18.onnx", output_dir="resnet18_saved_model")
 ```
 
-The function returns a Keras model and also generates FP32 and FP16 [LiteRT](../integrations/litert.md) files (`.tflite`) inside the output directory:
+The function converts the ONNX graph with a converter built into Ultralytics, writes the SavedModel, and returns the converted TensorFlow function, which takes the image in channels-last (NHWC) layout:
 
 ```text
 resnet18_saved_model/
 ├── saved_model.pb
 ├── variables/
 ├── assets/
-├── fingerprint.pb
-├── resnet18_float32.tflite
-└── resnet18_float16.tflite
+└── fingerprint.pb
 ```
 
-Pass `quantize=8` to add an INT8 `.tflite` alongside them.
+Pass `quantize=8` with `images`, a `(N, H, W, 3)` array of calibration images with values from 0 to 255, to also write `resnet18_full_integer_quant.tflite`, a full-integer INT8 [LiteRT](../integrations/litert.md) model with `int8` input and output.
 
-TensorFlow export does not run on macOS with Python 3.13 or newer; use Python 3.12 or earlier on macOS, or Linux.
-
-Requirements on Python 3.12 or earlier (on Python 3.13 or newer the export requires `tensorflow>2.19.0`, `tf_keras>2.19.0`, and `protobuf>=6.31.1,<7.0.0` instead):
+Requirements on Python 3.12 and older (on Python 3.13 or newer the export requires `tensorflow>2.19.0` instead), all in the `export-base` and `export-tensorflow` extras:
 
 - `tensorflow>=2.0.0,<=2.19.0`
-- `onnx2tf>=1.26.3,<1.29.0`
-- `tf_keras<=2.19.0`
-- `sng4onnx>=1.0.1`
-- `onnx_graphsurgeon>=0.3.26`
-- `ai-edge-litert>=1.2.0,<1.4.0` on macOS (`ai-edge-litert>=1.2.0` on other platforms)
 - `onnxslim>=0.1.82`
-- `onnx>=1.12.0,<2.0.0`
-- `protobuf>=5`
+- `onnx>=1.13.0,<2.0.0`
+- `onnxruntime`, or another ONNX Runtime build; the extras leave it out on Linux ARM64 with Python 3.10, such as NVIDIA Jetson, where the build for the device is installed separately
 
 ### Export to TensorFlow Frozen Graph
 
-Continuing from the SavedModel export above, convert the returned `keras_model` to a frozen `.pb` graph:
+Continuing from the SavedModel export above, write the returned `function` as a frozen `.pb` graph:
 
 ```python
 from pathlib import Path
 
 from ultralytics.utils.export import keras2pb
 
-keras2pb(keras_model, output_file=Path("resnet18_saved_model/resnet18.pb"))
+keras2pb(function, output_file=Path("resnet18_saved_model/resnet18.pb"))
 ```
 
 ### Export to NCNN
@@ -379,7 +372,7 @@ Yes. torchvision classifiers, detectors, and segmentation models export to `.mlp
 
 ### Can I quantize my exported model to INT8 or FP16?
 
-Yes, for several formats. Pass `quantize=16` for FP16 or `quantize=8` for INT8 when exporting to OpenVINO, CoreML, or MNN; `onnx2saved_model` takes `quantize=8` for an INT8 LiteRT file, and NCNN and Core AI export FP32 by default, take `quantize=16` for FP16, and have no INT8 path. INT8 in OpenVINO additionally requires a `calibration_dataset` argument for [post-training quantization](https://www.ultralytics.com/glossary/model-quantization). See each format's integration page for quantization trade-offs.
+Yes, for several formats. Pass `quantize=16` for FP16 or `quantize=8` for INT8 when exporting to OpenVINO, CoreML, Core AI, or MNN. `onnx2saved_model` takes `quantize=8` for an INT8 LiteRT file. NCNN exports FP32 by default, takes `quantize=16` for FP16, and has no INT8 path. Core AI also supports `quantize="w8a16"` for INT8 weights with FP16 activations. For `quantize=8`, OpenVINO and Core AI require a `calibration_dataset` argument for [post-training quantization](https://www.ultralytics.com/glossary/model-quantization). See each format's integration page for quantization trade-offs.
 
 ### How do I verify an exported model matches the original?
 

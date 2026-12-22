@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +11,8 @@ import torch
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.metrics import OBBMetrics, batch_probiou
-from ultralytics.utils.nms import TorchNMS
-from ultralytics.utils.plotting import plot_images
+from ultralytics.utils.metrics import OBBMetrics
+from ultralytics.utils.nms import nms_boxes
 
 
 class OBBValidator(DetectionValidator):
@@ -84,39 +84,17 @@ class OBBValidator(DetectionValidator):
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
         return preds
 
-    def _prepare_batch(self, si: int, batch: dict[str, Any]) -> dict[str, Any]:
-        """Prepare batch data for OBB validation with proper scaling and formatting.
+    def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        """Prepare each image's annotations for OBB validation, scaling rotated boxes to model input pixels.
 
         Args:
-            si (int): Sample index within the batch.
-            batch (dict[str, Any]): Dictionary containing batch data with keys:
-                - batch_idx: Tensor of batch indices
-                - cls: Tensor of class labels
-                - bboxes: Tensor of bounding boxes
-                - ori_shape: Original image shapes
-                - img: Batch of images
-                - ratio_pad: Ratio and padding information
-                - im_file: Image file paths
+            batch (dict[str, Any]): Batch data containing images and annotations, with `bboxes` in normalized xywhr.
 
         Returns:
-            (dict[str, Any]): Prepared batch data with scaled bounding boxes and metadata.
+            (Iterator[dict[str, Any]]): Prepared annotations of each image in the batch.
         """
-        idx = batch["batch_idx"] == si
-        cls = batch["cls"][idx].squeeze(-1)
-        bbox = batch["bboxes"][idx]
-        ori_shape = batch["ori_shape"][si]
-        imgsz = batch["img"].shape[2:]
-        ratio_pad = batch["ratio_pad"][si]
-        if cls.shape[0]:
-            bbox[..., :4].mul_(torch.tensor(imgsz, device=self.device)[[1, 0, 1, 0]])  # target boxes
-        return {
-            "cls": cls,
-            "bboxes": bbox,
-            "ori_shape": ori_shape,
-            "imgsz": imgsz,
-            "ratio_pad": ratio_pad,
-            "im_file": batch["im_file"][si],
-        }
+        h, w = batch["img"].shape[2:]
+        return super()._prepare_batch(batch, bboxes=batch["bboxes"] * torch.tensor((w, h, w, h, 1), device=self.device))
 
     def plot_predictions(
         self, batch: dict[str, Any], preds: list[dict[str, torch.Tensor]], ni: int, max_det: int | None = None
@@ -142,14 +120,13 @@ class OBBValidator(DetectionValidator):
         keys = preds[0].keys()
         max_det = max_det or self.args.max_det
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
-        plot_images(
+        self._plot_images(
             images=batch["img"],
             labels=batched_preds,
             paths=batch["im_file"],
             fname=self.save_dir / f"val_batch{ni}_pred.jpg",
             names=self.names,
             class_colors=self.data.get("colors"),
-            on_plot=self.on_plot,
         )
 
     def pred_to_json(self, predn: dict[str, torch.Tensor], pbatch: dict[str, Any]) -> None:
@@ -265,7 +242,7 @@ class OBBValidator(DetectionValidator):
                 b = bbox[:, :5].clone()
                 b[:, :2].add_(c)
                 # 0.3 could get results close to the ones from official merging script, even slightly better.
-                i = TorchNMS.fast_nms(b, scores, 0.3, iou_func=batch_probiou)
+                i = nms_boxes(b, scores, 0.3, rotated=True)
                 bbox = bbox[i]
 
                 b = ops.xywhr2xyxyxyxy(bbox[:, :5]).view(-1, 8)

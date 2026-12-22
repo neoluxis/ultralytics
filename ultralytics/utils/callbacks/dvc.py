@@ -52,6 +52,12 @@ def _log_images(path: Path, prefix: str = "") -> None:
         live.log_image(os.path.join(prefix, name), path)
 
 
+def on_plot_figure(path, figure, raster):
+    """Log the chart as a PNG in DVCLive's validation image group."""
+    if live:
+        live.log_image(os.path.join("val", path.with_suffix(".png").name), raster())
+
+
 def _log_plots(plots: dict, prefix: str = "") -> None:
     """Log plot images for training progress if they have not been previously processed.
 
@@ -61,7 +67,7 @@ def _log_plots(plots: dict, prefix: str = "") -> None:
     """
     for name, params in plots.items():
         timestamp = params["timestamp"]
-        if _processed_plots.get(name) != timestamp:
+        if name.suffix != ".svg" and _processed_plots.get(name) != timestamp:
             _log_images(name, prefix)
             _processed_plots[name] = timestamp
 
@@ -93,7 +99,7 @@ def on_pretrain_routine_start(trainer) -> None:
     """Initialize DVCLive logger for training metadata during pre-training routine."""
     try:
         global live
-        live = dvclive.Live(save_dvc_exp=True, cache_images=True)
+        live = dvclive.Live(save_dvc_exp=True, cache_images=True, resume=trainer.resume)
         LOGGER.info("DVCLive is detected and auto logging is enabled (run 'yolo settings dvc=False' to disable).")
     except Exception as e:
         LOGGER.warning(f"DVCLive installed but not initialized correctly, not logging this run. {e}")
@@ -132,6 +138,7 @@ def on_fit_epoch_end(trainer) -> None:
     """
     global _training_epoch
     if live and _training_epoch:
+        live.step = trainer.epoch  # a resumed run continues at its epoch
         all_metrics = {**trainer.label_loss_items(trainer.tloss, prefix="train"), **trainer.metrics, **trainer.lr}
         for metric, value in all_metrics.items():
             live.log_metric(metric, value)
@@ -187,6 +194,7 @@ callbacks = (
         "on_train_start": on_train_start,
         "on_train_epoch_start": on_train_epoch_start,
         "on_fit_epoch_end": on_fit_epoch_end,
+        "on_plot_figure": on_plot_figure,
         "on_train_end": on_train_end,
     }
     if dvclive

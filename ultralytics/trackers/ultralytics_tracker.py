@@ -1,0 +1,897 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
+"""Ultralytics Tracker, an online detector-native motion and appearance filter."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from types import SimpleNamespace
+
+import numpy as np
+
+from ultralytics.engine.results import OBB, Boxes
+from ultralytics.utils import LOGGER
+from ultralytics.utils.metrics import bbox_ioa
+from ultralytics.utils.ops import linear_sum_assignment, scale_boxes
+
+from .basetrack import BaseTrack
+from .utils.gmc import GMC
+from .utils.matching import _get_lapjv
+
+_VELOCITY_TIME = 2.0
+_INNOVATION_TIME = 0.22
+_MOTION = ("state", "velocity", "variance", "cross", "velocity_variance")
+# Columns of a stored history endpoint: time, camera pose, P3 time, P3 availability, the four-wide _MOTION fields,
+# the two motion residuals, then the P3 mean and variance. _remember writes them in this order.
+_POSE, _P3_TIME, _P3_KNOWN, _MOTION_COLUMNS, _RESIDUAL, _P3 = slice(1, 10), 10, 11, slice(12, 32), slice(32, 34), 34
+
+
+@lru_cache(maxsize=1)
+def _lap_solver():
+    """Recommend SciPy when Ultralytics Tracker first uses LAP."""
+    LOGGER.warning("Ultralytics Tracker is using LAP. Install SciPy for faster track assignment.")
+    return _get_lapjv()
+
+
+def _lap_assignment(cost):
+    """Solve Ultralytics Tracker's finite assignment costs using the tracker package's existing LAP solver."""
+    assignment, _ = _lap_solver()(cost, extend_cost=True, return_cost=False)
+    rows = np.flatnonzero(assignment >= 0)
+    return rows, assignment[rows]
+
+
+@lru_cache(maxsize=32)
+def _transition(dt):
+    """Integrate exponentially damped velocity and white acceleration over dt seconds."""
+    tau = _VELOCITY_TIME
+    decay = np.exp(-dt / tau)
+    step = -tau * np.expm1(-dt / tau)
+    integral = -0.5 * tau * np.expm1(-2 * dt / tau)
+    return decay, step, integral, tau**2 * (dt - 2 * step + integral)
+
+
+@lru_cache(maxsize=32)
+def _innovation_transition(dt):
+    """Integrate decaying acceleration noise against the damped velocity transition."""
+    decay = _transition(dt)[0]
+    rate = 2 / _INNOVATION_TIME
+    damping = 1 / _VELOCITY_TIME
+    zero = -np.expm1(-rate * dt) / rate
+    first = -decay * np.expm1(-(rate - damping) * dt) / (rate - damping)
+    second = -(decay**2) * np.expm1(-(rate - 2 * damping) * dt) / (rate - 2 * damping)
+    return max(0.0, zero - 2 * first + second) / damping**2, max(0.0, first - second) / damping, second
+
+
+def _corners(state):
+    """Convert center and log extent into opposite corners."""
+    half = 0.5 * np.exp(state[..., 2:].clip(0, 10))
+    return np.concatenate((state[..., :2] - half, state[..., :2] + half), axis=-1)
+
+
+def _warp_motion(state, velocity, variance, cross, velocity_variance, warp):
+    """Transform motion and its covariance to the current camera coordinates."""
+    linear = warp[:, :2]
+    zoom = np.log(max(0.1, np.linalg.norm(linear[0])))
+    state[..., :2] = state[..., :2] @ linear.T + warp[:, 2]
+    state[..., 2:] += zoom
+    velocity[..., :2] = velocity[..., :2] @ linear.T
+    squared = (linear**2).T
+    for covariance in (variance, cross, velocity_variance):
+        covariance[..., :2] = covariance[..., :2] @ squared
+    return linear, zoom
+
+
+def _advance_motion(state, velocity, variance, cross, velocity_variance, residual_noise, dt):
+    """Propagate the live and interpolated motion posteriors with the same transition."""
+    decay, step, integral, integrated = _transition(dt)
+    state += step * velocity
+    velocity *= decay
+    extent = np.exp(state[..., 2:].clip(0, 10))
+    # Widen the center forecast as speed or time between observations increases.
+    span2 = np.square(extent)
+    energy = np.square(velocity[..., :2]) + min(2.0, (dt / 0.20) ** 2) * span2
+    scale = min(1.0, dt / 0.1)
+    process = 0.63**2 * scale * span2 + np.minimum(0.85**2 * scale * span2, 0.54**2 * energy)
+    noise = np.concatenate((process, np.full_like(extent, 0.315**2)), axis=-1)
+    excess = span2 * residual_noise
+    qxx, qxv, qvv = _innovation_transition(dt)
+    variance += 2 * step * cross + step**2 * velocity_variance + noise * integrated
+    cross = decay * (cross + step * velocity_variance) + 0.5 * noise * step**2
+    velocity_variance = decay**2 * velocity_variance + noise * integral
+    variance[..., :2] += qxx * excess
+    cross[..., :2] += qxv * excess
+    velocity_variance[..., :2] += qvv * excess
+    return extent, cross, velocity_variance
+
+
+class UltralyticsTracker:
+    """Associate YOLO observations with a damped motion filter and growing within-identity P3 covariance.
+
+    References:
+        - [Ultralytics Tracker](https://arxiv.org/abs/2612.14102) (Jocher et al., 2026)
+    """
+
+    recovery_floor = 0.065
+
+    def __init__(self, args: SimpleNamespace):
+        """Initialize tracker configuration and an empty stream."""
+        self.args = args
+        self.reset()
+
+    def reset(self):
+        """Clear sequence-local identities, scene statistics and camera coordinates."""
+        self.data = {}
+        self.camera = GMC()
+        self.pose = np.eye(3)
+        self.gaps = {}
+        self.removed_stracks_frame = []
+        self.next_id = 1
+        self.background = self.between = None
+        self.time = 0.0
+
+    def _keep(self, time):
+        d = self.data
+        age = time - d["last"]
+        established = np.isfinite(d["reported"])
+        pending = (d["hits"] >= 3) & (d["missed"] <= 1)
+        return (age <= self.args.max_age) & ((d["missed"] == 0) | established | pending)
+
+    def _prepare_motion(self, warp, dt):
+        """Predict on copies so an interrupted inference leaves the accepted state intact."""
+        if not self.data:
+            return None
+        keep = self._keep(self.time + dt)
+        fields = ("state", "anchor", "variance", "velocity_variance", "cross", "velocity")
+        if keep.all():
+            state = {k: self.data[k].copy() for k in fields}
+        else:
+            state = {k: self.data[k][keep] for k in fields}
+        return state, self._predict(warp, dt, state)
+
+    def _predict(self, warp, dt, motion=None):
+        d = self.data if motion is None else motion
+        state = (d["state"], d["velocity"], d["variance"], d["cross"], d["velocity_variance"])
+        linear, zoom = _warp_motion(*state, warp)
+        d["anchor"][:, :2] = d["anchor"][:, :2] @ linear.T + warp[:, 2]
+        d["anchor"][:, 2:] += zoom
+        memory, last = self.data["innovation_mean"], self.data["last"]
+        if len(memory) != len(d["state"]):
+            keep = self._keep(self.time + dt)
+            memory, last = memory[keep], last[keep]
+        start = self.time if motion is not None else self.time - dt
+        age = np.maximum(0, start - last)
+        residual_noise = 2 * np.minimum(4, memory**2) * np.exp(-2 * age[:, None] / _INNOVATION_TIME)
+        extent, d["cross"], d["velocity_variance"] = _advance_motion(*state, residual_noise, dt)
+        return extent
+
+    @staticmethod
+    def _visibility(boxes, size, label, conf, shape):
+        """Estimate visible detection edges from image boundaries and overlapping foreground boxes."""
+        low, high = boxes[:, :2], boxes[:, 2:]
+        border = np.maximum(2.0, 0.025 * size)
+        trust_low = (low / border).clip(0, 1)
+        trust_high = ((np.asarray(shape[::-1], np.float32) - high) / border).clip(0, 1)
+        foreground = (conf > 0.45).nonzero()[0]
+        if len(boxes) > 1 and len(foreground):
+            dx = np.maximum(
+                0, np.minimum(high[:, None, 0], high[foreground, 0]) - np.maximum(low[:, None, 0], low[foreground, 0])
+            )
+            dy = np.maximum(
+                0, np.minimum(high[:, None, 1], high[foreground, 1]) - np.maximum(low[:, None, 1], low[foreground, 1])
+            )
+            i, col = np.nonzero(
+                (dx * dy >= 0.15 * (size[:, 0] * size[:, 1])[:, None])
+                & (high[None, foreground, 1] > high[:, None, 1] + 0.05 * size[:, None, 1])
+                & (label[:, None] == label[foreground])
+            )
+            if len(i):
+                j = foreground[col]
+                cover = np.minimum(np.column_stack((dx[i, col], dy[i, col])) / size[i], 1)[:, ::-1]
+                hidden_low = (low[j] <= low[i]) & (high[j] > low[i])
+                hidden_high = (low[j] < high[i]) & (high[j] >= high[i])
+                occluded_low, occluded_high = np.zeros_like(trust_low), np.zeros_like(trust_high)
+                np.maximum.at(occluded_low, i, cover * hidden_low)
+                np.maximum.at(occluded_high, i, cover * hidden_high)
+                trust_low *= 1 - occluded_low
+                trust_high *= 1 - occluded_high
+        return trust_low, trust_high
+
+    @staticmethod
+    def _quadrant_visibility(low, high):
+        """Map visible edges to the four P3 sample locations in top-left to bottom-right order."""
+        return np.column_stack(
+            (low[:, 0] * low[:, 1], high[:, 0] * low[:, 1], low[:, 0] * high[:, 1], high[:, 0] * high[:, 1])
+        )
+
+    def _association_geometry(self, boxes, state, size, conf, label, extent, visibility, pred, age, missed):
+        """Return overlap, geometric scores and class-aware motion gates."""
+        d = self.data
+        iou = bbox_ioa(pred, boxes, iou=True)
+        dx = state[:, 0] - d["state"][:, 0, None]
+        dy = state[:, 1] - d["state"][:, 1, None]
+        noise = (size * 0.13) ** 2
+        var_x = d["variance"][:, 0, None] + noise[:, 0]
+        var_y = d["variance"][:, 1, None] + noise[:, 1]
+        distance = dx**2 / var_x + dy**2 / var_y
+        # Reconstruct only detector edges that could be hidden from view.
+        low, high = boxes[:, :2], boxes[:, 2:]
+        same_label = label == d["label"][:, None]
+        i, j = ((iou > 0.05) & same_label & ((visibility[0] < 0.95) | (visibility[1] < 0.95)).any(1)).nonzero()
+        if len(i):
+            correction_low = np.minimum(0, pred[i, :2] - low[j]) * (1 - visibility[0][j])
+            correction_high = np.maximum(0, pred[i, 2:] - high[j]) * (1 - visibility[1][j])
+            corrected_low = low[j] + 0.5 * correction_low
+            corrected_high = high[j] + 0.5 * correction_high
+            corrected_size = corrected_high - corrected_low
+            inter = np.maximum(0, np.minimum(pred[i, 2:], corrected_high) - np.maximum(pred[i, :2], corrected_low))
+            common_area = inter[:, 0] * inter[:, 1]
+            revised_iou = common_area / np.maximum(
+                1.0, extent[i, 0] * extent[i, 1] + corrected_size[:, 0] * corrected_size[:, 1] - common_area
+            )
+            residual = (corrected_low + corrected_high) * 0.5 - d["state"][i, :2]
+            revised_distance = residual[:, 0] ** 2 / var_x[i, j] + residual[:, 1] ** 2 / var_y[i, j]
+            # Keep the original geometry as a separate observation hypothesis.
+            iou[i, j] = np.maximum(iou[i, j], revised_iou)
+            distance[i, j] = np.minimum(distance[i, j], revised_distance)
+        gate = ((distance < 25) | (iou > 0.1)) & same_label
+        overlap = np.maximum(0, np.minimum(pred[:, None, 3], boxes[:, 3]) - np.maximum(pred[:, None, 1], boxes[:, 1]))
+        score = iou * (0.5 + 0.5 * overlap / np.maximum(extent[:, None, 1] + size[:, 1] - overlap, 1))
+        # A nearby center can support a fast target even when its boxes barely overlap.
+        i, j = np.nonzero(gate & (score < 0.82))
+        if len(i):
+            delta = np.abs(state[j, 2:] - d["state"][i, 2:])
+            scale = delta[:, 0] + delta[:, 1]
+            quality = (0.82 - 0.17 * self.density) * np.exp(
+                -scale - missed[i] * age[i] - distance[i, j] / (20.0 - 6.0 * self.density)
+            )
+            score[i, j] = np.maximum(score[i, j], quality)
+        score *= np.exp(-0.4 * np.abs(conf[None] - d["confidence"][:, None]) / (1 + age[:, None]))
+        return iou, score, gate
+
+    def _associate(self, geometry, conf, label, features, full, extent, visibility, quadrants, pred):
+        d = self.data
+        boxes, state, size = geometry
+        age = (self.time - d["last"]).astype(np.float32)
+        missed = d["missed"] > 0
+        iou, score, gate = self._association_geometry(
+            boxes, state, size, conf, label, extent, visibility, pred, age, missed
+        )
+        competitors = np.count_nonzero(gate, axis=0) > 1
+        ambiguous = competitors | missed[:, None]
+        if features is not None and self.background is not None:
+            # Score channel likelihoods when tracks compete or a target returns after a gap.
+            known = gate & d["has_feature"][:, None]
+            i, j = (known & ambiguous & (score >= 0.2)).nonzero()
+            if len(i):
+                scale, candidate = np.maximum(0.3, 1 - iou[i, j]), features[j]
+                appearance_age = (self.time - d["appearance_time"][i, None]).astype(np.float32)
+                variance = np.maximum(d["appearance_var"][i], 0.06 / features.shape[1]) * (1 + appearance_age)
+                scene = np.maximum(self.between, 0.08 / features.shape[1])
+                variance = np.maximum(variance, 0.08 * scene)
+                other = 3 * scene + (candidate - self.background) ** 2
+                same = 3 * variance + (candidate - d["appearance"][i]) ** 2
+                channel_evidence = 2 * np.log(other / same) + 1.5 * np.log(variance / scene)
+                if quadrants is not None:
+                    evidence_by_quadrant = channel_evidence.reshape(len(i), 4, features.shape[1] // 4).mean(2)
+                    reliability = 1 - 0.9 * (1 - quadrants[j])
+                    evidence = np.einsum("ij,ij->i", evidence_by_quadrant, reliability) / reliability.sum(1)
+                else:
+                    evidence = channel_evidence.mean(1)
+                score[i, j] += 0.4 * ((0.5 + evidence).clip(0, 1) - 0.3) * scale
+            # Discount weaker appearance matches relative to the strongest competitor for each detection.
+            i, j = np.nonzero(known)
+            if len(i):
+                cos = np.einsum("ij,ij->i", d["full"][i], full[j])
+                high = np.full(len(boxes), -1.0, dtype=cos.dtype)
+                np.maximum.at(high, j, cos)
+                peak = np.full(len(pred), -1.0, dtype=cos.dtype)
+                np.maximum.at(peak, i, cos)
+                score[i, j] += 0.55 * (cos - np.maximum(high[j], peak[i]))
+        score *= np.exp(-age * (0.15 + 0.2 * self.density))[:, None]
+        score -= (0.25 + 0.1 * self.density) * np.maximum(0, 0.6 - conf)
+        score[~gate] = 0
+        # Prefer motion along the last observed heading, with less weight after a gap or at low speed.
+        i, j = np.nonzero(ambiguous & (score > 0.14))
+        if len(i):
+            v = d["velocity"][i, :2] / extent[i]
+            w = (state[j, :2] - d["anchor"][i, :2]) / extent[i]
+            reliable = np.exp(-age[i] / 0.6) * (1.0 - iou[i, j])
+            norm = np.sqrt((np.einsum("ij,ij->i", v, v) + 0.16) * (np.einsum("ij,ij->i", w, w) + 0.0625))
+            correction = np.einsum("ij,ij->i", v, w) / norm
+            score[i, j] += 0.22 * reliable * correction
+        match = np.full(len(boxes), -1, np.int32)
+        # Prefer recent, confident matches. Unconfirmed tracks can still compete for unclaimed observations.
+        mature = np.isfinite(d["reported"])
+        recent = np.exp(d["reported"] - self.time).astype(np.float32)
+        priority = np.where(mature, (0.5 + 0.5 * recent) * (1.0 + d["confidence"]), 0.12)
+        reward = (
+            np.maximum(0.0, score - 0.20 + 0.07 * recent[:, None] - 0.04 * self.density * missed[:, None])
+            * priority[:, None]
+        )
+        reward *= 1.0 + conf
+        weak = conf < self.args.track_low_thresh
+        if weak.any():
+            # A faint observation can update motion for an established identity, but cannot start or report a track.
+            known = mature & (self.time - d["trusted"] <= 0.25) & (d["peak"] >= 0.75)
+            reward[:, weak] *= known[:, None] & (iou[:, weak] >= 0.30)
+        # Match trusted detections first. Only the remaining tracks can use weaker observations for motion.
+        for group in (~weak, weak):
+            detections = np.flatnonzero(group)
+            if len(detections):
+                cost = -reward[:, detections]
+                active = np.flatnonzero(cost.any(1))
+                if len(active):
+                    a, b = linear_sum_assignment(cost[active], fallback=_lap_assignment)
+                    a = active[a]
+                    use = cost[a, b] < 0
+                    match[detections[b[use]]] = a[use]
+                    reward[a[use]] = 0
+        return match
+
+    def _observation_error(self, k, obs, boxes, visibility, predicted):
+        """Correct edges that truncate a predicted box and return the resulting innovation."""
+        d = self.data
+        # Treat a detector edge hidden by the image boundary or another object as a censored measurement.
+        # Only correct innovations consistent with the hidden edge truncating the measured box.
+        low, high = boxes[obs, :2], boxes[obs, 2:]
+        trust_low, trust_high = visibility[0][obs], visibility[1][obs]
+        correction_low = np.minimum(0, predicted[:, :2] - low) * (1 - trust_low)
+        correction_high = np.maximum(0, predicted[:, 2:] - high) * (1 - trust_high)
+        # A detection cut by the frame cannot tell us how far the object extends beyond the image.
+        span = high - low
+        correction_low = np.maximum(correction_low, -span)
+        correction_high = np.minimum(correction_high, span)
+        low += 0.8 * correction_low
+        high += 0.8 * correction_high
+        revised = np.concatenate(((low + high) / 2, np.log(np.maximum(high - low, 1))), 1)
+        delta = revised - d["state"][k]
+        return delta, low, high, trust_low, trust_high, correction_low, correction_high
+
+    def _update_matches(
+        self, obs, k, reliable, geometry, conf, visibility, dt, pred, features=None, full=None, quadrants=None
+    ):
+        """Apply the accepted observations to their motion and appearance posteriors."""
+        d = self.data
+        boxes, state, size = geometry
+        observed_size = size[obs]
+        noise = 1.6 * np.concatenate((observed_size * 0.06, np.full_like(observed_size, 0.10)), 1) ** 2
+        noise *= 1.0 + 6.0 * (1.0 - conf[obs, None]) ** 2
+
+        delta, low, high, trust_low, trust_high, correction_low, correction_high = self._observation_error(
+            k, obs, boxes, visibility, pred[k]
+        )
+        prior_var, prior_cross = d["variance"][k], d["cross"][k]
+        total = prior_var + noise
+        # Large center and size errors in a weak observation are evidence of detector noise.
+        position_error = delta[:, :2] / np.sqrt(total[:, :2])
+        center_error = np.einsum("ij,ij->i", position_error, position_error)
+        size_error = delta[:, 2] ** 2 / total[:, 2] + delta[:, 3] ** 2 / total[:, 3]
+        memory, missed = d["innovation_mean"][k], d["missed"][k]
+        agreement = np.maximum(0, np.einsum("ij,ij->i", memory, position_error))
+        weak = (1 - conf[obs]) * np.minimum(1, size_error / 3) / (1 + agreement)
+        total += noise * np.minimum(4, 0.8 * np.maximum(0, center_error - 2) * weak)[:, None]
+        gain = prior_var / total
+        vel_gain = prior_cross / total
+        position, motion = gain * delta, vel_gain * delta
+        clipped = ((correction_low != 0) | (correction_high != 0)).any(1)
+        if clipped.any():
+            # Project independent edge noise into each center and log-size measurement pair.
+            span = np.maximum(high[clipped] - low[clipped], 1)
+            edge_low, edge_high = (0.8 * correction_low[clipped]) ** 2, (0.8 * correction_high[clipped]) ** 2
+            edge_var = edge_low + edge_high
+            center_var = total[clipped, :2] + 0.25 * edge_var
+            size_var = total[clipped, 2:] + edge_var / span**2
+            center_size_cov = 0.5 * (edge_high - edge_low) / span
+            determinant = center_var * size_var - center_size_cov**2
+            dx, ds = delta[clipped, :2], delta[clipped, 2:]
+            residual = np.column_stack(
+                (
+                    (size_var * dx - center_size_cov * ds) / determinant,
+                    (center_var * ds - center_size_cov * dx) / determinant,
+                )
+            ).astype(low.dtype)
+            diagonal = np.column_stack((size_var, center_var))
+            determinant = np.concatenate((determinant, determinant), 1)
+            delta[clipped] = residual * total[clipped]
+            position[clipped] = prior_var[clipped] * residual
+            motion[clipped] = prior_cross[clipped] * residual
+            gain[clipped] = prior_var[clipped] * diagonal / determinant
+            vel_gain[clipped] = prior_cross[clipped] * diagonal / determinant
+        d["velocity"][k] += motion
+        d["state"][k] += position
+        norm = delta[:, :2] / np.sqrt(total[:, :2])
+        reliability = trust_low * trust_high
+        alpha_motion = (-np.expm1(-dt / _INNOVATION_TIME)) * reliable * (missed == 1)
+        d["innovation_mean"][k] = memory + alpha_motion[:, None] * (norm.clip(-3, 3) * reliability - memory)
+        d["velocity_variance"][k] -= vel_gain * prior_cross
+        d["cross"][k] = prior_cross * (1 - gain)
+        d["variance"][k] = prior_var * (1 - gain)
+        if features is not None:
+            alpha = np.maximum(0.12, 1 / (1 + d["hits"][k])).astype(np.float32)[:, None]
+            if quadrants is not None:
+                reliability = 1 - 0.75 * (1 - quadrants[obs])
+                alpha = np.repeat(alpha * reliability, features.shape[1] // 4, axis=1)
+            # Downweight appearance updates from low-confidence or poorly localized observations.
+            innovation = np.einsum("ij,ij->i", norm, norm)
+            alpha *= (0.25 + conf[obs] - 0.12 * innovation).clip(0.10, 1)[:, None]
+            alpha[~reliable] = 0
+            first = reliable & ~d["has_feature"][k]
+            d["appearance"][k[first]] = features[obs[first]]
+            observed = k[reliable]
+            d["has_feature"][observed] = True
+            d["appearance_time"][observed] = self.time
+            appearance = d["appearance"][k]
+            diff = features[obs] - appearance
+            d["appearance"][k] = appearance + alpha * diff
+            d["appearance_var"][k] = (1 - alpha) * (d["appearance_var"][k] + alpha * diff**2)
+            current = d["full"][k]
+            current[first] = full[obs[first]]
+            current += alpha.mean(1, keepdims=True) * (full[obs] - current)
+            d["full"][k] = current / np.maximum(np.sqrt(np.einsum("ij,ij->i", current, current)[:, None]), 1.0e-8)
+        gap = self.time - d["last"][k]
+        confidence, pending = d["confidence"][k], d["pending"][k]
+        d["confidence"][k] = confidence + -np.expm1(-dt / 0.25) * (conf[obs] - confidence) * reliable
+        d["peak"][k] = np.maximum(d["peak"][k], conf[obs])
+        d["pending"][k] = np.where((missed > 1) & ((gap >= 1.0) | (pending > 0)), 2, np.maximum(0, pending - reliable))
+        d["anchor"][k] = state[obs]
+        d["hits"][k] += reliable
+        d["missed"][k] = 0
+        d["last"][k] = self.time
+        d["trusted"][k[reliable]] = self.time
+
+    def _birth_prior(self, scene, selection, shape, seed, dt, elapsed, slow, obs, k):
+        """Estimate how much evidence a detection needs from its class, scale and motion relative to the scene."""
+        d = self.data
+        conf, label, size, weight, votes, mass = scene
+        weak_mass = np.maximum(0, 1 - conf / max(seed, 1e-8)).sum(dtype=np.float64)
+        area = (size[:, 0] * size[:, 1]) / (shape[0] * shape[1])
+        span = np.sqrt(area)
+        total = np.maximum(0.001, votes)
+        typical = np.bincount(label, weights=weight * span) / total
+        ratio = span / np.maximum(0.001, typical[label])
+        dispersion = np.bincount(label, weights=weight * (ratio - 1.0) ** 2) / total
+        clutter = (weak_mass + 0.3) / (len(conf) + 1.0)
+        cluttered = min(1.0, weak_mass / min(50.0, 20.0 + 10.0 * (conf @ weight))) ** 4
+        # Compare each detection to its own class, including when classes were filtered for tracking.
+        conf, label, size = conf[selection], label[selection], size[selection]
+        area, ratio = area[selection], ratio[selection]
+        strength = votes[label]
+        relative = strength / mass
+        population = min(1.0, mass / 5.0) ** 2
+        dense = population * np.exp(-((clutter / 0.27) ** 4))
+        aspect = np.minimum(1.0, 0.6 * size[:, 1] / size[:, 0])
+        support = np.minimum(1.0, (mass - strength) / 3.0)
+        risk = (1.0 - slow) * elapsed * aspect**2 * support * min(
+            1.0, weak_mass / 4.0
+        ) + 0.35 * slow * relative * aspect * (1.0 - cluttered)
+        peers = np.minimum(1.0, strength / 3.0)
+        view = np.maximum(0.66 * elapsed, peers * support) * np.minimum(1.0, area / 0.0018) ** 2
+        scale = np.exp(-((dispersion[label] / 0.16) ** 2))
+        shared = peers * relative * np.minimum(1.0, mass - strength)
+        # Many weak boxes or similarly sized peers can signal an occluded crowd.
+        crowded = cluttered * np.maximum(scale**2, np.minimum(1.0, strength / 35.0))
+        pressure = np.maximum(shared * scale * (1.0 - slow), crowded) * aspect**2
+        pressure = np.maximum(pressure, elapsed * min(1.0, weak_mass / 35.0) * aspect**2)
+        pressure = np.maximum(pressure, 0.3 * peers * relative * (1.0 - scale) * (1.0 - self.density))
+        # Reliable motion makes a small object less likely to be part of the background.
+        follow = np.zeros_like(conf)
+        if len(obs):
+            velocity = d["velocity"][k, :2]
+            power = np.einsum("ij,ij->i", velocity, velocity)
+            noise = d["velocity_variance"][k, 0] + d["velocity_variance"][k, 1] + 0.4 * size[obs, 0] * size[obs, 1]
+            follow[obs] = np.minimum(1.0, 2.5 * np.sqrt(power / (power + noise)))
+        lag = min(1.0, max(0.0, dt / _INNOVATION_TIME - 1.0) * 2.0)
+        view = np.maximum(view * (1.0 - 0.5 * slow), slow * (1.0 - 0.7 * relative * aspect))
+        relief = np.maximum(np.maximum(pressure, view), 0.5 * dense)
+        small = np.maximum(0.0, 1.0 - ratio**2)
+        focus = 0.22 * (1.0 + small - follow) * population * min(1.0, clutter / 0.41) ** 4
+        gain = cluttered * max(0.0, 3.5 * clutter - 1.0)
+        calibrated_conf = conf * (1.0 + gain)
+        # At low frame rates, a large, wide box needs more support when its class is rare in the scene.
+        cost = (
+            1.8 * slow**2 * (1.0 - peers) * (1.0 - relative) * (1.0 - aspect**4) * np.minimum(1.0, area / 0.012)
+            + 0.6 * risk
+            + 0.18 * lag * support * aspect**2
+            + relative**2 * (1.0 - slow) * (1.0 - pressure) * (focus + cluttered * small)
+        )
+        pivot = min(0.4, seed - 0.15) + cost - 0.26 * relief + 0.14 * (1.0 - follow) * relative**2 * (1.0 - relief)
+        # Limit the evidence a stationary background detection can gain from a crowd.
+        margin = np.minimum(
+            calibrated_conf - pivot, conf - 0.3 * (1.0 - small) + follow**2 + 0.3 * self.density**4 + 0.3 * elapsed**2
+        )
+        evidence = -0.5 * np.expm1(-min(0.16, dt) / 0.5) * margin.clip(-0.5, 0.5)
+        discount = 0.3 * relief * (1.0 - 0.6 * cluttered)
+        threshold = seed - np.minimum(discount, max(0.0, min(seed - 0.2, 0.85 * (1.0 - seed))))
+        return calibrated_conf >= threshold.astype(conf.dtype), evidence, dense, cost, pressure, relief
+
+    def _recover(self, pred, boxes, label, candidates, reported, shape, conf_thresh):
+        """Recover mutual matches between recently missed tracks and proposals suppressed by a neighbor."""
+        d = self.data
+        raw, input_shape, iou, limit = candidates
+        matched = d["missed"] == 0
+        recent = (self.time - d["reported"] < 1.0) & (d["pending"] == 0) & (d["confidence"] >= 0.25)
+        waiting = np.flatnonzero(~matched & recent)
+        if not len(waiting) or len(boxes) >= limit:
+            return
+        raw = raw.detach().cpu().numpy()
+        raw = raw[raw[:, 4] > max(0.25, self.args.track_low_thresh, conf_thresh)]
+        if not len(raw):
+            return
+        scale_boxes(input_shape, raw[:, :4], shape)
+        score = bbox_ioa(pred[waiting], raw[:, :4], iou=True) * (d["label"][waiting, None] == raw[:, 5])
+        best = score.argmax(1)
+        quality = score[np.arange(len(waiting)), best]
+        possible = quality > iou
+        if not possible.any():
+            return
+        waiting, quality, choice = waiting[possible], quality[possible], raw[best[possible]]
+        # Let matched tracks compete too, so another track cannot take their duplicate.
+        active = np.flatnonzero((matched | recent)[: len(pred)])
+        overlap = bbox_ioa(pred[active], choice[:, :4], iou=True) * (d["label"][active, None] == choice[:, 5])
+        other = (bbox_ioa(boxes, choice[:, :4], iou=True) * (label[:, None] == choice[:, 5])).max(0)
+        mutual = active[overlap.argmax(0)] == waiting
+        use = mutual & (quality > other) & (other > iou) & (other < 0.97)
+        keep = np.flatnonzero(use)[: limit - reported]
+        if len(keep):
+            return waiting[keep], choice[keep]
+
+    def update(
+        self,
+        results: Boxes | OBB,
+        img: np.ndarray | None = None,
+        feats=None,
+        dt: float = 1 / 30,
+        camera_warp=None,
+        motion_prior=None,
+        classes=None,
+        candidates=None,
+        conf_thresh: float = 0.0,
+    ) -> np.ndarray:
+        """Advance the posterior and return confirmed observations in Ultralytics tracker format.
+
+        Args:
+            results (Boxes | OBB): Detector boxes for this frame.
+            img (np.ndarray | None): The current BGR image for camera compensation.
+            feats (torch.Tensor | np.ndarray | None): Native appearance features in detection order.
+            dt (float): Elapsed time in seconds.
+            camera_warp (np.ndarray | None): Camera transform already estimated for this image.
+            motion_prior (tuple | None): Prepared motion state and predicted extents for this image.
+            classes (list[int] | None): Classes to track. Every class still counts as crowd evidence.
+            candidates (tuple | None): Boxes before NMS, input shape, IoU threshold and detection limit.
+            conf_thresh (float): Detector confidence cutoff for starting or reporting a track.
+        """
+        self.time += dt
+        self.removed_stracks_frame = []
+        shape = results.orig_shape
+        rotated = hasattr(results, "xywhr")
+        source = results.xywhr if rotated else results.xyxy
+        boxes, conf, label = results.xyxy, results.conf, results.cls
+        if not isinstance(boxes, np.ndarray):
+            boxes, conf, label, source = (v.detach().cpu().numpy() for v in (boxes, conf, label, source))
+        floor = min(self.args.track_low_thresh, self.recovery_floor)
+        idx = ((conf >= floor) & (boxes[:, 2:] > boxes[:, :2]).all(1)).nonzero()[0]
+        boxes, conf, label = (
+            boxes[idx].astype(np.float32, copy=False),
+            conf[idx].astype(np.float32, copy=False),
+            label[idx].astype(int),
+        )
+        seed = max(self.args.track_low_thresh, self.args.new_track_thresh)
+        # With looser NMS, a weak duplicate can take the track ID from a fast-moving target.
+        if candidates is not None and candidates[2] > 0.5 and len(conf) > 1:
+            weak = np.flatnonzero(conf < 0.43)
+            if len(weak):
+                rivals = (conf > conf[weak, None] + 0.08) & (label == label[weak, None])
+                keep = np.ones(len(conf), bool)
+                keep[weak] = ~((bbox_ioa(boxes[weak], boxes, iou=True) > 0.5) & rivals).any(1)
+                idx, boxes, conf, label = idx[keep], boxes[keep], conf[keep], label[keep]
+        # Estimate crowding and appearance from all detections before selecting which classes to track.
+        size = np.maximum(boxes[:, 2:] - boxes[:, :2], 1)
+        weight = conf**2
+        _, group = np.unique(label, return_inverse=True)
+        votes = np.bincount(group, weights=weight)
+        # As frames get farther apart, rely less on dense spatial neighborhoods and more on elapsed time.
+        elapsed, slow = min(1.0, 10 * dt) ** 3, min(1.0, 5 * dt) ** 3
+        mass = max(0.001, votes.sum())
+        self.density = min(1.0, (mass / 24.0) ** 2) * (1.0 - elapsed)
+        scene = conf, group, size, weight, votes, mass
+        selection = slice(None)
+        trusted = conf >= self.args.track_low_thresh
+        features = full = background_features = None
+        if self.args.with_reid and feats is not None and len(idx):
+            f = feats.detach().float().cpu().numpy() if hasattr(feats, "detach") else np.asarray(feats, np.float32)
+            full = f[idx]
+            full /= np.maximum(np.sqrt(np.einsum("ij,ij->i", full, full)[:, None]), 1e-8)
+            # Compare pooled channels to the scene and keep the full point descriptors for ambiguous matches.
+            features = np.einsum("ijk->ij", full.reshape(len(full), 64, -1)) if full.shape[1] % 64 == 0 else full
+            features = features / np.maximum(np.sqrt(np.einsum("ij,ij->i", features, features)[:, None]), 1e-8)
+            background_features = features if trusted.all() else features[trusted]
+        if classes is not None:
+            selection = np.isin(label, classes)
+            idx, boxes, conf, label = idx[selection], boxes[selection], conf[selection], label[selection]
+            size, trusted = size[selection], trusted[selection]
+            if full is not None:
+                features, full = features[selection], full[selection]
+        state = np.concatenate((boxes[:, :2] + size * 0.5, np.log(size)), 1)
+        geometry = boxes, state, size
+        d = self.data
+        if d:
+            keep = self._keep(self.time)
+            if not keep.all():
+                for identity in d["id"][~keep]:
+                    self.gaps.pop(identity, None)
+                    retired = BaseTrack()
+                    retired.track_id = int(identity)
+                    retired.mark_removed()
+                    self.removed_stracks_frame.append(retired)
+                d.update({k: v[keep] for k, v in d.items()})
+        count = len(d["id"]) if d else 0
+        if features is not None and count and "appearance" not in d:
+            d["appearance"] = np.zeros((count, features.shape[1]), np.float32)
+            d["appearance_var"] = np.full_like(d["appearance"], 0.3 / features.shape[1])
+            d["full"] = np.zeros((count, full.shape[1]), np.float32)
+        warp = camera_warp
+        if warp is None:
+            warp = self.camera._apply_retained_sparseoptflow(img) if img is not None else np.eye(2, 3, dtype=np.float32)
+        self.pose[:2] = warp @ self.pose
+        quadrants = None
+        if count:
+            if motion_prior is None:
+                extent = self._predict(warp, dt)
+            else:
+                state_prior, extent = motion_prior
+                d.update(state_prior)
+            if len(idx):
+                center = d["state"][:, :2]
+                half = extent * 0.5
+                pred = np.concatenate((center - half, center + half), 1)
+                visibility = self._visibility(boxes, size, label, conf, shape)
+                if features is not None and features.shape[1] % 4 == 0 and not rotated:
+                    quadrants = self._quadrant_visibility(*visibility)
+                match = self._associate(geometry, conf, label, features, full, extent, visibility, quadrants, pred)
+            d["missed"] += 1
+        if background_features is not None and len(background_features):
+            mean = background_features.mean(0)
+            if self.background is None:
+                self.background = mean
+                self.between = np.full_like(mean, 0.5 / len(mean))
+            else:
+                gain = -np.expm1(-dt)
+                delta = mean - self.background
+                spread = ((background_features - mean) ** 2).mean(0)
+                self.between = (1 - gain) * self.between + gain * (spread + (1 - gain) * delta**2)
+                self.background += gain * delta
+        if not len(idx):
+            return np.empty((0, source.shape[1] + 4), np.float32)
+        if not count:
+            match = np.full(len(idx), -1, np.int32)
+        obs = (match >= 0).nonzero()[0]
+        k = match[obs]
+        start, evidence, dense, cost, pressure, relief = self._birth_prior(
+            scene, selection, shape, seed, dt, elapsed, slow, obs, k
+        )
+        if len(obs):
+            reliable = trusted[obs]
+            gap = self.time - d["last"][k]
+            d["evidence"][k] = np.exp(-gap / 0.5) * d["evidence"][k] + evidence[obs] * reliable
+            self._update_matches(obs, k, reliable, geometry, conf, visibility, dt, pred, features, full, quadrants)
+        reportable = trusted & (conf > conf_thresh)
+        birth = np.flatnonzero((match == -1) & reportable & start)
+        if len(birth):
+            overlap = bbox_ioa(boxes[birth], boxes, iou=True)
+            rivals = ((match >= 0) | (conf[None] > conf[birth, None])) & (label[birth, None] == label)
+            birth = birth[~((overlap > 0.5) & rivals).any(1)]
+        if len(birth):
+            n, initial = len(birth), state[birth]
+            new = {
+                "id": np.arange(self.next_id, self.next_id + n),
+                "state": initial,
+                "velocity": np.zeros_like(initial),
+                "innovation_mean": np.zeros((n, 2)),
+                "variance": np.column_stack((size[birth] * 0.15, np.full_like(size[birth], 0.2))) ** 2,
+                "velocity_variance": np.column_stack((size[birth], np.full_like(size[birth], 0.5))) ** 2,
+                "cross": np.zeros_like(initial),
+                "anchor": initial.copy(),
+                "hits": np.ones(n, int),
+                "missed": np.zeros(n, int),
+                "pending": np.zeros(n, int),
+                "reported": np.full(n, -np.inf),
+                "evidence": evidence[birth],
+                "last": np.full(n, self.time),
+                "trusted": np.full(n, self.time),
+                "label": label[birth],
+                "has_feature": np.full(n, features is not None),
+                "appearance_time": np.full(n, self.time),
+                "peak": conf[birth],
+                "confidence": conf[birth],
+            }
+            if features is not None:
+                new["appearance"] = features[birth]
+                new["appearance_var"] = np.full_like(new["appearance"], 0.3 / features.shape[1])
+                new["full"] = full[birth]
+            elif "appearance" in d:
+                new["appearance"] = np.zeros((n, d["appearance"].shape[1]), np.float32)
+                new["appearance_var"] = np.full_like(new["appearance"], 0.3 / d["appearance"].shape[1])
+                new["full"] = np.zeros((n, d["full"].shape[1]), np.float32)
+            d.update({k: np.concatenate((d[k], v)) if count else v for k, v in new.items()})
+            self.next_id += n
+            match[birth] = np.arange(count, count + n)
+        seen = (match >= 0).nonzero()[0]
+        k = match[seen]
+        if len(k):
+            self._remember(k, dt)
+            # Strong observations can start immediately. Otherwise require repeated, consistent evidence.
+            score = conf[seen]
+            confidence, hits, integral = d["confidence"][k], d["hits"][k], d["evidence"][k]
+            recent = self.time - d["reported"][k] < 0.5
+            cost, pressure, relief = cost[seen], pressure[seen], relief[seen]
+            fast = confidence >= max(seed, 0.9 - 0.12 * dense)
+            steady = hits * min(0.1, dt) >= 0.95
+            peak = d["peak"][k]
+            drop = (0.5 * (1.0 - elapsed) + (slow * cost) ** 2) * (peak - confidence)
+            sustained = steady & (confidence >= seed + drop) & (score >= seed)
+            strong = (peak >= 0.75) & (confidence + score > 1.15 + 0.45 * cost)
+            discrepancy = (state[seen, :2] - d["state"][k, :2]) / size[seen]
+            noise = np.sqrt(np.einsum("ij,ij->i", discrepancy, discrepancy)) * (1.0 - 0.65 * elapsed)
+            ready = fast | (hits >= 2)
+            minimum = np.minimum(seed, 0.4 + 0.5 * cost - 0.32 * pressure).astype(conf.dtype)
+            eligible = (confidence >= minimum - 0.14 * recent + 0.32 * noise) | (steady & (noise < 0.25))
+            supported = integral >= 0.055 * (1.0 - 0.8 * relief)
+            retained = recent & (score >= 0.21 - 0.1 * pressure) & (confidence >= 0.46 - 0.38 * relief) & (relief > 0.4)
+            credible = fast | sustained | (retained & (noise < 0.20)) | (eligible & (strong | supported))
+            valid = reportable[seen] & (score >= np.float32(min(0.12, seed)))
+            seen = seen[valid & ready & credible & (d["pending"][k] == 0)]
+            k = match[seen]
+            d["reported"][k] = self.time
+        scores, labels, indices = conf[seen], label[seen], idx[seen]
+        if rotated:
+            output = source[indices]
+        else:
+            measured = boxes[seen]
+            # Only search suppressed proposals in busy frames with an established history.
+            if count and len(idx) >= 5 and candidates is not None:
+                recovered = self._recover(pred, boxes, label, candidates, len(k), shape, conf_thresh)
+                if recovered is not None:
+                    # An overlapping proposal updates motion only. Its appearance can belong to the occluder.
+                    ids, extra = recovered
+                    coords, prob, cls = extra[:, :4], extra[:, 4], extra[:, 5]
+                    size = np.maximum(1.0, coords[:, 2:] - coords[:, :2])
+                    state = np.column_stack(((coords[:, :2] + coords[:, 2:]) * 0.5, np.log(size)))
+                    vis = self._visibility(coords, size, cls, prob, shape)
+                    obs = np.arange(len(ids))
+                    self._update_matches(obs, ids, np.ones(len(ids), bool), (coords, state, size), prob, vis, dt, pred)
+                    self._remember(ids, dt)
+                    d["reported"][ids] = self.time
+                    k = np.concatenate((k, ids))
+                    measured = np.concatenate((measured, coords))
+                    scores = np.concatenate((scores, prob))
+                    labels = np.concatenate((labels, cls))
+                    indices = np.concatenate((indices, np.full(len(ids), -1)))
+            if len(k):
+                # Blend weaker boxes toward the posterior, limiting each edge correction to one observed span.
+                span = measured[:, 2:] - measured[:, :2]
+                bound = np.concatenate((span, span), 1)
+                error = (_corners(d["state"][k]) - measured).clip(-bound, bound)
+                slender = np.minimum(1.0, span[:, 1:2] / np.maximum(span[:, 0:1] * 2, 1.0))
+                fragile = slender * elapsed * (1.0 - slow)
+                weight = (1.0 - scores[:, None]) ** 0.8
+                weight = np.minimum(0.9, weight + 0.45 * fragile**2)
+                output = measured + weight * error
+        if not len(k):
+            return np.empty((0, source.shape[1] + 4), np.float32)
+        return np.column_stack((output, d["id"][k], scores, labels, indices)).astype(np.float32)
+
+    def _remember(self, indices, dt):
+        """Keep two observed endpoints in each identity's row and the most recent gap per surviving identity."""
+        d = self.data
+        columns = [  # endpoint columns from _P3_TIME onward
+            d["appearance_time"][:, None],
+            d["has_feature"][:, None],
+            *(d[k] for k in _MOTION),
+            d["innovation_mean"],
+        ]
+        if "appearance" in d:
+            columns += [d["appearance"], d["appearance_var"]]
+        right = np.concatenate(columns, 1)[indices]
+        # Identities born this frame, and P3 columns first seen after births, start without stored endpoints.
+        width = _P3_TIME + right.shape[1]
+        history = d["history"] if "history" in d else np.empty((0, 2, width))
+        if history.shape[2] < width:
+            history = np.concatenate((history, np.full((len(history), 2, width - history.shape[2]), np.nan)), 2)
+        if len(history) < len(d["id"]):
+            history = np.concatenate((history, np.full((len(d["id"]) - len(history), 2, width), np.nan)))
+        d["history"] = history
+        history[indices, 0] = history[indices, 1]
+        history[indices, 1, 0] = self.time
+        history[indices, 1, _POSE] = self.pose.ravel()
+        history[indices, 1, _P3_TIME:] = right
+        for i in indices[self.time - history[indices, 0, 0] > 1.5 * dt]:
+            self.gaps[d["id"][i]] = history[i].copy()
+
+    def _snapshot(self, endpoint):
+        """Unpack a stored endpoint as time, pose, motion, residual noise, P3 mean, P3 variance and P3 time."""
+        if np.isnan(endpoint[0]):
+            return None
+        feat = spread = None
+        if endpoint[_P3_KNOWN]:
+            feat, spread = endpoint[_P3:].reshape(2, -1).astype(self.data["appearance"].dtype)
+        return (
+            float(endpoint[0]),
+            endpoint[_POSE].reshape(3, 3),
+            endpoint[_MOTION_COLUMNS].reshape(len(_MOTION), 4),
+            2 * np.minimum(4, endpoint[_RESIDUAL] ** 2),
+            feat,
+            spread,
+            endpoint[_P3_TIME],
+        )
+
+    @staticmethod
+    def _trajectory(snapshot, time, pose):
+        """Propagate the four position/velocity pairs into the requested camera coordinates."""
+        last, origin, state, extra = snapshot[:4]
+        x, v, p, c, u = state.astype(np.float64)  # copy: the motion updates below work in place
+        if pose is not origin:
+            warp = np.linalg.solve(origin.T, pose.T).T[:2]
+            _warp_motion(x, v, p, c, u, warp)
+        _, c, u = _advance_motion(x, v, p, c, u, extra, time - last)
+        cov = np.empty((4, 2, 2))
+        cov[:, 0, 0] = p
+        cov[:, 0, 1] = cov[:, 1, 0] = c
+        cov[:, 1, 1] = u
+        return np.stack((x, v), 1), cov
+
+    def estimate(self, track_id: int, time: float) -> tuple:
+        """Return xywh, marginal box variance, P3 mean and P3 variance at a sequence time in seconds.
+
+        Current and future estimates start from the live motion posterior in the current camera frame.
+        A closed gap uses the camera frame of the observation that ended it. Interpolation conditions a
+        damped motion trajectory on both filtered endpoints. Process noise includes recent motion residuals and
+        approximates scale changes during a gap.
+        Appearance uncertainty grows from the last trusted P3 observation, including through motion-only updates.
+        """
+        ids = self.data.get("id", ())
+        row = np.searchsorted(ids, track_id)
+        if row == len(ids) or ids[row] != track_id:
+            raise KeyError(track_id)
+        left, right = map(self._snapshot, self.data["history"][row])
+        if time >= right[0]:
+            snapshot = right
+            if time >= self.time:
+                state = np.stack([self.data[k][row] for k in _MOTION])
+                age = self.time - self.data["last"][row]
+                extra = 2 * np.minimum(4, self.data["innovation_mean"][row] ** 2) * np.exp(-2 * age / _INNOVATION_TIME)
+                snapshot = (self.time, self.pose, state, extra)
+            mean, cov = self._trajectory(snapshot, time, self.pose)
+            feat, spread, appearance_time = right[4:]
+            if spread is not None:
+                spread = spread * (1 + time - appearance_time)
+        else:
+            if left is None or time < left[0]:
+                if track_id not in self.gaps:
+                    raise ValueError("Time is outside the retained track intervals.")
+                left, right = map(self._snapshot, self.gaps[track_id])
+            if not left[0] <= time <= right[0]:
+                raise ValueError("Time is outside the retained track intervals.")
+            mean, cov = self._trajectory(left, time, right[1])
+            expected, prior = self._trajectory(left, right[0], right[1])
+            end, observed = self._trajectory(right, right[0], right[1])
+            decay, step, _, _ = _transition(right[0] - time)
+            transition = np.array([[1.0, step], [0.0, decay]])
+            cross = cov @ transition.T
+            gain = np.linalg.solve(prior, cross.transpose(0, 2, 1)).transpose(0, 2, 1)
+            mean += (gain @ (end - expected)[..., None])[..., 0]
+            cov += gain @ (observed - prior) @ gain.transpose(0, 2, 1)
+            feat, left_app, appearance_time = left[4:]
+            end_feat, end_app, end_appearance_time = right[4:]
+            elapsed = time - appearance_time
+            spread = None if left_app is None else left_app * (1 + elapsed)
+            if feat is not None and end_appearance_time > appearance_time:
+                duration = end_appearance_time - appearance_time
+                prior_app = left_app * (1 + duration)
+                weight = (1 + elapsed) / (1 + duration)
+                feat = feat + weight * (end_feat - feat)
+                spread = np.maximum(0, spread + weight**2 * (end_app - prior_app))
+        box = mean[:, 0].copy()
+        box[2:] = np.exp(np.clip(box[2:], 0, 10))
+        variance = np.maximum(0, cov[:, 0, 0])
+        variance[2:] *= box[2:] ** 2
+        return box, variance, None if feat is None else feat.copy(), spread

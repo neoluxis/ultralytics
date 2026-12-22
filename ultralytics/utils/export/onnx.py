@@ -81,3 +81,43 @@ def onnx_int8_quantize(
         per_channel=per_channel,
     )
     return str(output_file)
+
+
+def head_outputs(graph, head):
+    """Return the tensors where an INT8 NPU graph ends: the head's per-level output convs plus extra graph outputs.
+
+    Args:
+        graph (onnx.GraphProto): Graph of the exported ONNX model.
+        head (str): ONNX node-name scope of the model head, e.g. ``"/model.23/"``.
+
+    Returns:
+        (list[str]): Output tensor names, empty when the graph has no per-level head convs (e.g. classification).
+    """
+    ops = {"Reshape", "Concat"}  # head convs feed only these per-level ops, e.g. Concat in WorldDetect
+    ends = {x for n in graph.node if n.op_type in ops for x in n.input}
+    ends -= {x for n in graph.node if n.op_type not in ops for x in n.input}
+    # Per-tensor INT8 cannot hold the decode's pixel-range DFL, anchor and stride math, so stop at the head convs
+    outputs = [
+        n.output[0]
+        for n in graph.node
+        if n.op_type == "Conv" and head in n.name and "/dfl/" not in n.name and n.output[0] in ends
+    ]
+    return outputs + [x.name for x in graph.output if x.name != "output0"] if outputs else []  # e.g. segment protos
+
+
+def save_head_tail(onnx_file, output_dir, inputs, graph):
+    """Save the FP32 decoder after an NPU head cut or remove a stale decoder on whole-graph export.
+
+    Args:
+        onnx_file (str | Path): Full ONNX model including the decoder.
+        output_dir (Path): Export directory containing the compiled model.
+        inputs (list[str]): NPU output names in the order received by the decoder.
+        graph (onnx.GraphProto): Graph of the full model.
+    """
+    import onnx
+
+    tail = output_dir / "tail.onnx"
+    if inputs:
+        onnx.utils.extract_model(str(onnx_file), str(tail), inputs, [x.name for x in graph.output])
+    else:
+        tail.unlink(missing_ok=True)

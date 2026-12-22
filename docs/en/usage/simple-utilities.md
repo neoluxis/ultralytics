@@ -12,17 +12,6 @@ keywords: Ultralytics, utilities, data processing, auto annotation, YOLO, datase
 
 The `ultralytics` package provides many utilities for data preparation, box handling, plotting, and profiling. This guide highlights some of the most useful ones and serves as a practical reference for programming with Ultralytics tools.
 
-<p align="center">
-  <br>
-  <iframe loading="lazy" width="720" height="405" src="https://www.youtube.com/embed/1bPY2LRG590"
-    title="YouTube video player" frameborder="0"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-    allowfullscreen>
-  </iframe>
-  <br>
-  <strong>Watch:</strong> Ultralytics Utilities | Auto Annotation, Explorer API and Dataset Conversion
-</p>
-
 ## Data
 
 ### Auto Labeling / Annotations
@@ -730,7 +719,7 @@ auto_annotate(
 )
 ```
 
-[Ultralytics Platform Smart Annotation](../platform/data/annotation.md#smart-annotation) is a hosted, no-code alternative to [`auto_annotate`](../reference/data/annotator.md#ultralytics.data.annotator.auto_annotate), with click-based masking via [SAM 2.1](../models/sam-2.md), [SAM 3](../models/sam-3.md), or [SAM 3.1](../models/sam-3.md#sam-31), predictions from pretrained and fine-tuned YOLO models for detect, segment, and OBB tasks, or class-prompted boxes from [vision language models](https://platform.ultralytics.com/models) ranked on the [VLM leaderboard](https://www.ultralytics.com/benchmarks/vlm).
+[Ultralytics Platform Smart Annotation](../platform/data/annotation.md#smart-annotation) is a hosted, no-code alternative to [`auto_annotate`](../reference/data/annotator.md#ultralytics.data.annotator.auto_annotate), with click-based masking via [SAM 2.1](../models/sam-2.md), [SAM 3](../models/sam-3.md), or [SAM 3.1](../models/sam-3.md#sam-31), predictions from pretrained and fine-tuned YOLO models for detect, segment, and OBB tasks, or class-prompted labels from [vision language models](https://platform.ultralytics.com/models) ranked on the [VLM leaderboard](https://www.ultralytics.com/benchmarks/vlm).
 
 ### How do I convert COCO dataset annotations to YOLO format in Ultralytics?
 
