@@ -46,6 +46,87 @@ def skip_rpi_semantic(task):
         pytest.skip("Semantic segmentation export tests are skipped on Raspberry Pi due to memory constraints.")
 
 
+@pytest.mark.parametrize("nms", [None, True, False])
+def test_export_hobot_hbm(tmp_path, nms):
+    """Check raw heads and single-frame decoding, including external NMS and multi-label E2E."""
+    import numpy as np
+    import onnx
+    import onnxruntime as ort
+
+    from examples.python.hobot_hbm.postproc import postprocess
+
+    model = YOLO("yolo26n.yaml")
+    model.model.pt_path = str(tmp_path / "tiny.pt")
+    batch = 2 if nms is None else 1
+    folder = Path(
+        model.export(format="hobot_hbm", imgsz=64, batch=batch, nms=nms, simplify=False, max_det=2, conf=0.6, iou=0.5)
+    )
+    assert folder == tmp_path / "tiny_hobot_hbm"
+    assert {p.name for p in folder.iterdir()} == {"model.onnx", "postproc.onnx"}
+    body = onnx.load(folder / "model.onnx").graph
+    names = [f"{kind}_{s}" for s in (8, 16, 32) for kind in ("cls", "bbox")]
+    assert [o.name for o in body.output] == names
+    assert all(o.type.tensor_type.shape.dim[0].dim_value == batch for o in body.output)
+    assert not any(node.op_type == "NonMaxSuppression" for node in body.node)
+    ops = {node.op_type for node in onnx.load(folder / "postproc.onnx").graph.node}
+    assert ("NonMaxSuppression" in ops) == (nms is True)
+    assert "Softmax" not in ops
+
+    session = ort.InferenceSession(str(folder / "postproc.onnx"), providers=["CPUExecutionProvider"])
+    feed = {x.name: np.full(x.shape, -20 if x.name.startswith("cls") else 2, np.float32) for x in session.get_inputs()}
+    feed["image_info"] = np.array([64, 64, 1, 0, 0], dtype=np.float32)
+    assert session.run(None, feed)[0].shape == (0, 6)
+    feed["cls_8"][0, 0, 0, :3] = [3, 2, 1]
+    feed["cls_8"][0, 1, 0, 0] = 2.5
+    rows = session.run(None, feed)[0]
+    expected = postprocess([feed[k] for k in names], (64, 64), 0.6, 0.5, max_det=2, nms=nms)
+    if nms is not None:
+        expected[:, :4] = expected[:, :4].clip(0, 64)
+    np.testing.assert_allclose(rows, expected, atol=1e-6)
+    if nms is None:
+        assert len(rows) == 3 and rows[0, 0] == -12
+    elif nms:
+        assert rows[:, 0].tolist() == [0, 4]
+        feed["iou_thres"] = np.array([0.1], dtype=np.float32)
+        assert len(session.run(None, feed)[0]) == 1
+    else:
+        assert rows[:, 5].tolist() == [0, 1]
+        np.testing.assert_array_equal(rows[0, :4], rows[1, :4])
+    feed["conf_thres"] = np.array([0.99], dtype=np.float32)
+    assert session.run(None, feed)[0].shape == (0, 6)
+
+
+def test_export_hobot_hbm_dfl(tmp_path):
+    """Use default external suppression and decode only passing DFL rows on a rectangular input."""
+    import numpy as np
+    import onnxruntime as ort
+
+    from examples.python.hobot_hbm.postproc import Decoder
+
+    model = YOLO("yolo11n.yaml")
+    model.model.pt_path = str(tmp_path / "dfl.pt")
+    folder = Path(model.export(format="hobot_hbm", imgsz=(64, 96), simplify=False))
+    session = ort.InferenceSession(str(folder / "postproc.onnx"), providers=["CPUExecutionProvider"])
+    feed = {x.name: np.full(x.shape, -20, np.float32) for x in session.get_inputs()}
+    feed["image_info"] = np.array([24, 48, 2, 0, 8], dtype=np.float32)
+    feed["cls_16"][0, 3, 1, 2] = 0
+    feed["bbox_16"][0, [1, 18, 35, 52], 1, 2] = 20  # LTRB bins 1, 2, 3, 4
+    rows = session.run(None, feed)[0]
+    np.testing.assert_allclose(rows, [[12, -8, 44, 40, 0.5, 3]], atol=1e-5)
+    outputs = [x.transpose(0, 2, 3, 1) for x in feed.values() if x.ndim == 4]
+    for decoder in (Decoder(), Decoder(folder / "postproc.onnx")):
+        final = decoder(outputs, (64, 96), (24, 48), (2, 0, 8), layout="NHWC")
+        np.testing.assert_allclose(final, [[12, 0, 44, 24, 0.5, 3]], atol=1e-5)
+
+
+def test_export_hobot_hbm_missing_branch(tmp_path):
+    """Do not silently use a one-to-many head for NMS-free export."""
+    model = YOLO("yolo11n.yaml")
+    model.model.pt_path = str(tmp_path / "tiny.pt")
+    with pytest.raises(ValueError, match="one-to-one"):
+        model.export(format="hobot_hbm", imgsz=64, nms=False)
+
+
 @pytest.mark.parametrize("nms", [None, False])
 def test_export_torchscript(nms, isolated_model):
     """Test YOLO model export to TorchScript format for compatibility and correctness."""

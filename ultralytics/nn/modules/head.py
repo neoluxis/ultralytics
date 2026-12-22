@@ -196,7 +196,8 @@ class Detect(nn.Module):
         """
         if self.export and self.format == "hobot_hbm":
             # Return raw NCHW logits and box regressions in stride order for the Hobot SDK.
-            return tuple(branch[i](feature) for i, feature in enumerate(x) for branch in (self.cv3, self.cv2))
+            heads = self.one2one if self.end2end else self.one2many
+            return tuple(heads[key][i](feature) for i, feature in enumerate(x) for key in ("cls_head", "box_head"))
         preds = self.forward_head(x, **self.one2many)
         if getattr(self, "one2one_cv2", None) is not None:
             x_detach = [xi.detach() for xi in x] if self.training else x  # detach keeps one2one out of the backbone

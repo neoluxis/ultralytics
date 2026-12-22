@@ -1,7 +1,39 @@
-# Hobot HBM raw detection heads
+# Hobot HBM detection export
 
-Use `postprocess` on dequantized one-to-many detection outputs from a board, or run a
-`format="hobot_hbm"` ONNX export on a CPU to check the results before deployment.
+```python
+from ultralytics import YOLO
+
+folder = YOLO("best.pt").export(format="hobot_hbm", imgsz=640, nms=False, conf=0.25, iou=0.5, max_det=300)
+```
+
+Export returns the directory `best_hobot_hbm/`. Quantize only `model.onnx`. It emits static FP32 NCHW
+`cls_<stride>`, `bbox_<stride>` pairs for every detection level. Keep the matching `postproc.onnx` on the CPU
+or implement the same decoding in NumPy.
+
+Re-exporting the same checkpoint replaces both files.
+
+| Export option        | Head        | Direct output of `postproc.onnx`                                                                                                  |
+| -------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `nms=None` (default) | one-to-many | All passing candidates, one best class per location, unbounded coordinates. Apply class-aware NMS, limit to `max_det`, then clip. |
+| `nms=True`           | one-to-many | Final detections after class-aware ONNX NonMaxSuppression, global score ordering, limiting and clipping.                          |
+| `nms=False`          | one-to-one  | Clipped E2E detections, global TopK over passing location-class pairs. A location can appear with multiple classes.               |
+
+The checkpoint must contain the selected branch. Both example runners return final detections, including external
+NMS when required. The NumPy function `postprocess` accepts the same three modes and defaults to `True`
+for compatibility. It returns model coordinates before letterbox restoration.
+
+## CPU postprocessing graph
+
+Use ONNX Runtime CPU with opset 17 support. For each image supply the following FP32 inputs.
+
+- Each dequantized head uses its original output name and shape `[1, C, H, W]`. Split larger model batches by image.
+- `image_info` has shape `[5]` and contains `[original_height, original_width, gain, left, top]`.
+  Use `[input_height, input_width, 1, 0, 0]` to keep model coordinates.
+- Optional `conf_thres` and, for embedded NMS, `iou_thres` have shape `[1]`. Their defaults come from export.
+  Embedded and E2E `max_det` are fixed at export time.
+
+The output `detections` contains FP32 rows `[x1, y1, x2, y2, score, class_id]` in original image coordinates.
+Empty frames have shape `(0, 6)`. E2E ranks only passing pairs and gathers box regressions after TopK.
 
 ## Board integration with NumPy
 
@@ -21,12 +53,14 @@ original = restore_boxes(detections, (original_height, original_width), (gain, l
 - Supply raw floating-point class logits followed by box regressions for each level. Reorder the SDK outputs into these pairs if necessary. For P2–P6, include the stride 4 pair first and the stride 64 pair last.
 - Pass the model input as (height, width). Both spatial dimensions must imply the same integer stride at each level.
 - The result is a float32 array of shape `(N, 6)` with rows `[x1, y1, x2, y2, score, class_id]` in model pixels, highest score first. Empty images return `(0, 6)`. Use the gain and actual left/top padding from your letterbox step to map back to the original image.
-- Each location contributes its highest scoring class. Same-class NMS keeps up to `max_det=300` detections by default.
+- In the default NumPy mode, each location contributes its highest scoring class. Same-class NMS keeps up to `max_det=300` detections by default.
 
 ## HBM image inference on the board
 
 Copy only `infer.py` and `postproc.py` to the board. The HBM script requires `hbm_runtime`, NumPy and OpenCV.
-It runs independently of the vendor demo tree, SciPy and ONNX Runtime.
+For a one-to-one HBM, add `--end2end` when using NumPy. To use the matching ONNX decoder instead,
+install ONNX Runtime and add `--postproc postproc.onnx`. The graph metadata selects the mode automatically.
+The standalone NumPy path uses confidence 0.25 and IoU 0.45 unless overridden.
 
 ```bash
 python3 infer.py --model-path best.hbm --test-img image.jpg --label-file classes.names \
@@ -60,18 +94,18 @@ Run from the repository root. The image example reuses the preprocessing and dra
 
 ```bash
 python -m pip install -r examples/python/hobot_hbm/requirements.txt
-python examples/python/hobot_hbm/main.py --model best_hobot_hbm.onnx \
-    --source ultralytics/assets/bus.jpg --conf 0.25 --iou 0.45 --out result.jpg --benchmark
+python examples/python/hobot_hbm/main.py --model best_hobot_hbm \
+    --postproc best_hobot_hbm/postproc.onnx --source ultralytics/assets/bus.jpg --conf 0.25 --iou 0.45 --out result.jpg --benchmark
 ```
 
-Add `--show` to open the annotated image. To reuse the session across frames in Python:
+Omit `--postproc` for NumPy decoding. Add `--show` to open the annotated image. To reuse the session across frames in Python:
 
 ```python
 import cv2
 
 from examples.python.hobot_hbm.main import HobotDetector
 
-detector = HobotDetector("best_hobot_hbm.onnx")
+detector = HobotDetector("best_hobot_hbm")
 image = cv2.imread("ultralytics/assets/bus.jpg")
 detections = detector.predict(image)  # xyxy in original image pixels
 ```
@@ -85,6 +119,6 @@ left/top/right/bottom distances. With more channels, the decoder computes the so
 
 Set `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1` in the environment before
 starting Python for single-thread measurements. ONNX Runtime uses one thread. The `--benchmark` option reuses one
-frame's outputs, warms up 30 times, then reports the mean, P50 and P95 over 1,000 calls, including class-aware NMS.
-Image preparation, inference, coordinate restoration and drawing are excluded. Repeat with crowded scenes and
+frame's outputs, warms up 30 times, then reports the mean, P50 and P95 over 1,000 calls, including coordinate restoration and any NMS.
+Image preparation, inference and drawing are excluded. Repeat with crowded scenes and
 representative thresholds because NMS cost depends on the number of passing candidates.

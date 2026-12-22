@@ -22,7 +22,7 @@ NCNN                    | `ncnn`                    | yolo26n_ncnn_model/
 IMX                     | `imx`                     | yolo26n_imx_model/
 RKNN                    | `rknn`                    | yolo26n_rknn_model/
 RDK                     | `rdk`                     | yolo26n_rdk_model/
-HOBOT_HBM               | `hobot_hbm`               | yolo26n_hobot_hbm.onnx
+HOBOT_HBM               | `hobot_hbm`               | yolo26n_hobot_hbm/
 ExecuTorch              | `executorch`              | yolo26n_executorch_model/
 Axelera AI              | `axelera`                 | yolo26n_axelera_model/
 DEEPX                   | `deepx`                   | yolo26n_deepx_model/
@@ -260,7 +260,7 @@ def export_formats():
             "isolated-rknn",
         ],
         ["RDK", "rdk", "_rdk_model", False, False, ["quantize", "data", "fraction"], "base"],
-        ["HOBOT_HBM", "hobot_hbm", "_hobot_hbm.onnx", False, False, ["batch", "opset", "simplify"], "base"],
+        ["HOBOT_HBM", "hobot_hbm", "_hobot_hbm", False, False, ["batch", "opset", "simplify", "nms"], "base"],
         [
             "ExecuTorch",
             "executorch",
@@ -843,9 +843,15 @@ class Exporter:
             model.names = default_class_names(nc=nc)
         model.names = check_class_names(model.names)
         if fmt == "hobot_hbm":
-            if model.task != "detect" or type(head) is not Detect or head.cv2 is None or head.cv3 is None:
-                raise ValueError("hobot_hbm requires a Detect model with its one-to-many head intact.")
-            model.end2end = False  # Keep cv2 and cv3 during fusion, even with nms=False.
+            if type(head) is not Detect or model.task != "detect":
+                raise ValueError("hobot_hbm requires a standard Detect head.")
+            e2e = self.args.nms is False
+            prefix = "one2one_" if e2e else ""
+            if any(getattr(head, prefix + name, None) is None for name in ("cv2", "cv3")):
+                raise ValueError(
+                    f"hobot_hbm requires the {'one-to-one' if e2e else 'one-to-many'} branch for nms={self.args.nms}."
+                )
+            model.end2end = e2e  # Fusion removes the other branch.
         elif hasattr(model, "end2end"):  # the Axelera runtime decodes the NMS-free head, so nms=None keeps it there
             model.end2end = self.args.nms is False or (
                 fmt == "axelera" and getattr(head, "one2one_cv2", None) is not None
@@ -1108,7 +1114,8 @@ class Exporter:
             model = ClassMapModel(model)
 
         # Dry run on one image: it caches the head anchors, which depend only on imgsz, and gives the output shapes
-        y = (NMSModel(model, self.args) if self.args.nms and fmt not in {"coreml", "imx"} else model)(im[:1])
+        wrap_nms = self.args.nms and fmt not in {"coreml", "imx", "hobot_hbm"}
+        y = (NMSModel(model, self.args) if wrap_nms else model)(im[:1])
         if self.args.quantize == 16 and fmt in {"onnx", "torchscript"} and self.device.type != "cpu":
             im, model = im.half(), model.half()  # to FP16
 
@@ -1272,7 +1279,7 @@ class Exporter:
         )
 
     @try_export
-    def export_onnx(self, prefix=colorstr("ONNX:")):  # noqa: B008
+    def export_onnx(self, prefix=colorstr("ONNX:"), *, output_file=None):  # noqa: B008
         """Export YOLO model to ONNX format."""
         int8 = self.args.format in {"onnx", "stedgeai"} and self.args.quantize == 8 and not self.qat
         # Pulsar2 reads TensorProto.FLOAT8E8M0 (ONNX 1.19), ONNX Runtime INT8 quantization reads INT4 (1.16).
@@ -1301,11 +1308,10 @@ class Exporter:
         if self.args.nms:
             assert TORCH_1_13, f"'nms=True' ONNX export requires torch>=1.13 (found torch=={TORCH_VERSION})"
 
-        f = str(self.file.with_suffix(".onnx"))
+        f = str(output_file or self.file.with_suffix(".onnx"))
         n = self.args.embed or 0  # Detect feature maps follow the head outputs
         output_names = [f"output{i}" for i in range((self.model.task == "segment") + 1 + n)]
         if self.args.format == "hobot_hbm":
-            f = str(self.file.with_name(f"{self.file.stem}_hobot_hbm.onnx"))
             output_names = [
                 f"{kind}_{int(stride)}" for stride in self.model.stride.tolist() for kind in ("cls", "bbox")
             ]
@@ -1326,7 +1332,7 @@ class Exporter:
         if self.args.nms and self.model.task == "obb":
             self.args.opset = opset  # for NMSModel
 
-        model = NMSModel(self.model, self.args) if self.args.nms else self.model
+        model = NMSModel(self.model, self.args) if self.args.nms and self.args.format != "hobot_hbm" else self.model
         with arange_patch(dynamic=bool(dynamic), quantize=self.args.quantize, fmt=self.args.format):
             torch2onnx(
                 model.cpu() if self.qat else model,
@@ -1407,7 +1413,47 @@ class Exporter:
             source.unlink(missing_ok=True)
         return f
 
-    export_hobot_hbm = export_onnx
+    @try_export
+    def export_hobot_hbm(self, prefix=colorstr("Hobot HBM:")):  # noqa: B008
+        """Export raw detection and CPU postprocessing graphs."""
+        from ultralytics.utils.export.hobot import save_postproc
+
+        folder = self.file.with_name(f"{self.file.stem}_hobot_hbm")
+        head = self.model.model[-1]
+        conf = 0.25 if self.args.conf is None else self.args.conf
+        if not 0 < conf < 1 or not 0 <= self.args.iou <= 1 or self.args.max_det < 1:
+            raise ValueError("Require 0 < conf < 1, 0 <= iou <= 1 and max_det >= 1.")
+        self.metadata.update(
+            strides=[int(s) for s in self.model.stride.tolist()],
+            reg_max=head.reg_max,
+            max_det=self.args.max_det,
+            nms_mode={True: "embedded", False: "e2e", None: "external"}[self.args.nms],
+            conf=conf,
+            iou=self.args.iou,
+        )
+        with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+            body = Path(self.export_onnx(output_file=Path(tmp) / "model.onnx"))
+            tail = body.with_name("postproc.onnx")
+            save_postproc(body, tail, self.metadata)
+            # Restore the previous export if either replacement fails.
+            folder.mkdir(exist_ok=True)
+            replaced = []
+            try:
+                for source in (body, tail):
+                    target = folder / source.name
+                    backup = source.with_suffix(".bak")
+                    if target.is_file():
+                        target.replace(backup)
+                    replaced.append((source, target, backup))
+                    source.replace(target)
+            except OSError:
+                for source, target, backup in reversed(replaced):
+                    if backup.exists():
+                        backup.replace(target)
+                    elif not source.exists():
+                        target.unlink()
+                raise
+        return str(folder)
 
     @try_export
     def export_openvino(self, prefix=colorstr("OpenVINO:")):  # noqa: B008

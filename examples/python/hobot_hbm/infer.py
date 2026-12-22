@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run two-plane NV12 HBM detection with the shared NumPy decoder."""
+"""Run two-plane NV12 HBM detection with NumPy or ONNX postprocessing."""
 
 from __future__ import annotations
 
@@ -23,13 +23,13 @@ from time import perf_counter_ns
 import numpy as np
 
 if __package__:
-    from .postproc import postprocess, restore_boxes
+    from .postproc import Decoder
 else:
-    from postproc import postprocess, restore_boxes
+    from postproc import Decoder
 
 
 class HobotDetector:
-    """Run raw one-to-many detection heads on the BPU, including direct and DFL box regression."""
+    """Run raw detection heads on the BPU, including direct and DFL box regression."""
 
     def __init__(self, opt):
         """Load the board runtime and resolve detection output order."""
@@ -63,8 +63,15 @@ class HobotDetector:
                 self.layout = "NCHW" if list(cls[2:]) == hw else "NHWC"
             else:
                 raise ValueError("Ambiguous output shapes. Pass --layout NCHW or --layout NHWC.")
-        self.score_thres = opt.score_thres
-        self.nms_thresh = getattr(opt, "nms_thres", 0.45)
+        self.decoder = Decoder(
+            getattr(opt, "postproc", None),
+            end2end=getattr(opt, "end2end", False),
+            conf=opt.score_thres,
+            iou=getattr(opt, "nms_thres", None),
+        )
+
+        if self.decoder.session and set(self.output_names) == set(self.decoder.input_names):
+            self.output_names = self.decoder.input_names
 
     def set_scheduling_params(self, priority: int | None = None, bpu_cores: list | None = None) -> None:
         """Assign optional BPU priority and cores for this model."""
@@ -139,14 +146,13 @@ class HobotDetector:
 
     def _decode(self, outputs, img_w, img_h):
         """Filter and decode dequantized maps and restore original coordinates."""
-        dets = postprocess(
+        dets = self.decoder(
             [outputs[name] for name in self.output_names],
             (self.input_H, self.input_W),
-            conf_thres=self.score_thres,
-            iou_thres=self.nms_thresh,
-            layout=self.layout,
+            (img_h, img_w),
+            self._letterbox(img_w, img_h),
+            self.layout,
         )
-        dets = restore_boxes(dets, (img_h, img_w), self._letterbox(img_w, img_h))
         return dets[:, :4], dets[:, 5].astype(np.int32), dets[:, 4]
 
     def predict(self, image):
@@ -190,6 +196,8 @@ class HobotDetector:
 def main() -> None:
     """Run a single image through the HBM runtime and save the annotated result."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--postproc", help="Optional CPU postproc.onnx")
+    parser.add_argument("--end2end", action="store_true", help="Select one-to-one decoding for an E2E HBM with NumPy")
     parser.add_argument("--layout", choices=("NHWC", "NCHW"), help="Override automatic HBM output layout detection")
     parser.add_argument(
         "--model-path",
@@ -211,8 +219,8 @@ def main() -> None:
     parser.add_argument(
         "--img-save-path", type=str, default="result.jpg", help="Path to save output image with detection results."
     )
-    parser.add_argument("--nms-thres", type=float, default=0.45, help="IoU threshold for NMS.")
-    parser.add_argument("--score-thres", type=float, default=0.25, help="Confidence threshold to filter detections.")
+    parser.add_argument("--nms-thres", type=float, help="IoU threshold for NMS.")
+    parser.add_argument("--score-thres", type=float, help="Confidence threshold to filter detections.")
 
     parser.add_argument(
         "--benchmark", "--perf", action="store_true", help="Measure serial HBM pipeline latency and FPS."
