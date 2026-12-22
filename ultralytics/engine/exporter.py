@@ -20,6 +20,7 @@ MNN                     | `mnn`                     | yolo26n.mnn
 NCNN                    | `ncnn`                    | yolo26n_ncnn_model/
 IMX                     | `imx`                     | yolo26n_imx_model/
 RKNN                    | `rknn`                    | yolo26n_rknn_model/
+HOBOT_HBM               | `hobot_hbm`               | yolo26n_hobot_hbm.onnx
 ExecuTorch              | `executorch`              | yolo26n_executorch_model/
 Axelera AI              | `axelera`                 | yolo26n_axelera_model/
 DEEPX                   | `deepx`                   | yolo26n_deepx_model/
@@ -246,6 +247,7 @@ def export_formats():
             ["batch", "name", "quantize", "opset", "simplify", "data", "fraction"],
             "isolated-rknn",
         ],
+        ["HOBOT_HBM", "hobot_hbm", "_hobot_hbm.onnx", False, False, ["batch", "opset", "simplify"], "base"],
         [
             "ExecuTorch",
             "executorch",
@@ -809,7 +811,11 @@ class Exporter:
             nc = head.linear.out_features if isinstance(head, Classify) else getattr(head, "nc", 999)
             model.names = default_class_names(nc=nc)
         model.names = check_class_names(model.names)
-        if hasattr(model, "end2end"):  # the Axelera runtime decodes the NMS-free head, so nms=None keeps it there
+        if fmt == "hobot_hbm":
+            if model.task != "detect" or type(head) is not Detect or head.cv2 is None or head.cv3 is None:
+                raise ValueError("hobot_hbm requires a Detect model with its one-to-many head intact.")
+            model.end2end = False  # Keep cv2 and cv3 during fusion, even with nms=False.
+        elif hasattr(model, "end2end"):  # the Axelera runtime decodes the NMS-free head, so nms=None keeps it there
             model.end2end = self.args.nms is False or (
                 fmt == "axelera" and getattr(head, "one2one_cv2", None) is not None
             )
@@ -1256,6 +1262,11 @@ class Exporter:
 
         f = str(self.file.with_suffix(".onnx"))
         output_names = ["output0", "output1"] if self.model.task == "segment" else ["output0"]
+        if self.args.format == "hobot_hbm":
+            f = str(self.file.with_name(f"{self.file.stem}_hobot_hbm.onnx"))
+            output_names = [
+                f"{kind}_{int(stride)}" for stride in self.model.stride.tolist() for kind in ("cls", "bbox")
+            ]
         dynamic = self.args.dynamic
         if dynamic:
             dynamic = {"images": {0: "batch", 2: "height", 3: "width"}}  # shape(1,3,640,640)
@@ -1351,6 +1362,8 @@ class Exporter:
             )
             source.unlink(missing_ok=True)
         return f
+
+    export_hobot_hbm = export_onnx
 
     @try_export
     def export_openvino(self, prefix=colorstr("OpenVINO:")):  # noqa: B008

@@ -179,7 +179,9 @@ class Detect(nn.Module):
 
     def forward(
         self, x: list[torch.Tensor]
-    ) -> dict[str, torch.Tensor] | torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    ) -> (
+        dict[str, torch.Tensor] | torch.Tensor | tuple[torch.Tensor, ...] | tuple[torch.Tensor, dict[str, torch.Tensor]]
+    ):
         """Run the detection head on multi-level feature maps.
 
         Args:
@@ -189,8 +191,12 @@ class Detect(nn.Module):
             (dict | torch.Tensor | tuple): In training, the raw prediction dict (with "one2many" and "one2one" keys for
                 end-to-end heads). In inference, decoded predictions of shape (B, 4 + nc, num_anchors), or (B, max_det,
                 6) with [x1, y1, x2, y2, score, class_index] when end-to-end; returned alone in export mode and
-                otherwise as a (predictions, raw prediction dict) tuple.
+                otherwise as a (predictions, raw prediction dict) tuple. Hobot export returns alternating raw NCHW
+                class and box tensors for each detection level.
         """
+        if self.export and self.format == "hobot_hbm":
+            # Return raw NCHW logits and box regressions in stride order for the Hobot SDK.
+            return tuple(branch[i](feature) for i, feature in enumerate(x) for branch in (self.cv3, self.cv2))
         preds = self.forward_head(x, **self.one2many)
         if getattr(self, "one2one_cv2", None) is not None:
             x_detach = [xi.detach() for xi in x] if self.training else x  # detach keeps one2one out of the backbone
