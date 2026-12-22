@@ -8,9 +8,12 @@ folder = YOLO("best.pt").export(format="hobot_hbm", imgsz=640, nms=False, conf=0
 
 Export returns the directory `best_hobot_hbm/`. Quantize only `model.onnx`. It emits static FP32 NCHW
 `cls_<stride>`, `bbox_<stride>` pairs for every detection level. Keep the matching `postproc.onnx` on the CPU
-or implement the same decoding in NumPy.
+or implement the same decoding in NumPy. The directory also contains the following files.
 
-Re-exporting the same checkpoint replaces both files.
+- `names.list` contains one UTF-8 class name per line, starting with class ID 0. Pass it to `infer.py --label-file`.
+- `metadata.yaml` records the class mapping, input size, strides, regression bins, NMS mode, thresholds and detection limit.
+
+Re-exporting the same checkpoint replaces all four files.
 
 | Export option        | Head        | Direct output of `postproc.onnx`                                                                                                  |
 | -------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -63,7 +66,7 @@ install ONNX Runtime and add `--postproc postproc.onnx`. The graph metadata sele
 The standalone NumPy path uses confidence 0.25 and IoU 0.45 unless overridden.
 
 ```bash
-python3 infer.py --model-path best.hbm --test-img image.jpg --label-file classes.names \
+python3 infer.py --model-path best.hbm --test-img image.jpg --label-file names.list \
     --score-thres 0.25 --nms-thres 0.45 --img-save-path result.jpg
 ```
 
@@ -77,7 +80,7 @@ The board wrapper `infer.HobotDetector` accepts the CLI options. Its `predict(im
 ### Benchmark the HBM pipeline
 
 ```bash
-python infer.py --model-path best.hbm --test-img image.jpg --label-file classes.names \
+python infer.py --model-path best.hbm --test-img image.jpg --label-file names.list \
     --benchmark --warmup 30 --iterations 1000
 ```
 

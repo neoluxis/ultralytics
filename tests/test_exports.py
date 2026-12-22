@@ -54,15 +54,22 @@ def test_export_hobot_hbm(tmp_path, nms):
     import onnxruntime as ort
 
     from examples.python.hobot_hbm.postproc import postprocess
+    from ultralytics.utils import YAML
 
     model = YOLO("yolo26n.yaml")
     model.model.pt_path = str(tmp_path / "tiny.pt")
+    labels = ["行人", "traffic light", *map(str, range(2, 80))]
+    model.model.names = dict(reversed(list(enumerate(labels))))
     batch = 2 if nms is None else 1
     folder = Path(
         model.export(format="hobot_hbm", imgsz=64, batch=batch, nms=nms, simplify=False, max_det=2, conf=0.6, iou=0.5)
     )
     assert folder == tmp_path / "tiny_hobot_hbm"
-    assert {p.name for p in folder.iterdir()} == {"model.onnx", "postproc.onnx"}
+    assert {p.name for p in folder.iterdir()} == {"model.onnx", "postproc.onnx", "names.list", "metadata.yaml"}
+    assert (folder / "names.list").read_text(encoding="utf-8").splitlines() == labels
+    metadata = YAML.load(folder / "metadata.yaml")
+    assert metadata["names"] == dict(enumerate(labels))
+    assert metadata["nms_mode"] == {None: "external", True: "embedded", False: "e2e"}[nms]
     body = onnx.load(folder / "model.onnx").graph
     names = [f"{kind}_{s}" for s in (8, 16, 32) for kind in ("cls", "bbox")]
     assert [o.name for o in body.output] == names

@@ -1415,7 +1415,7 @@ class Exporter:
 
     @try_export
     def export_hobot_hbm(self, prefix=colorstr("Hobot HBM:")):  # noqa: B008
-        """Export raw detection and CPU postprocessing graphs."""
+        """Export raw detection and CPU postprocessing graphs, class names and deployment metadata."""
         from ultralytics.utils.export.hobot import save_postproc
 
         folder = self.file.with_name(f"{self.file.stem}_hobot_hbm")
@@ -1435,11 +1435,19 @@ class Exporter:
             body = Path(self.export_onnx(output_file=Path(tmp) / "model.onnx"))
             tail = body.with_name("postproc.onnx")
             save_postproc(body, tail, self.metadata)
-            # Restore the previous export if either replacement fails.
+            labels = body.with_name("names.list")
+            names = [self.model.names[i] for i in range(head.nc)]
+            if any(name.splitlines() != [name] for name in names):
+                raise ValueError("names.list requires a single nonempty line per class name.")
+            labels.write_text("\n".join(names) + "\n", encoding="utf-8")
+            metadata = body.with_name("metadata.yaml")
+            YAML.save(metadata, self.metadata)
+
+            # Restore the previous export if any of the four replacements fails.
             folder.mkdir(exist_ok=True)
             replaced = []
             try:
-                for source in (body, tail):
+                for source in (body, tail, labels, metadata):
                     target = folder / source.name
                     backup = source.with_suffix(".bak")
                     if target.is_file():
